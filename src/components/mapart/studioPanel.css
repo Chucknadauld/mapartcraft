@@ -51,6 +51,19 @@
   margin-right: auto;
 }
 
+/* "Style" above the cards, with the eye of the style on the right. */
+.studioStyleHeader {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 1.4em;
+  margin-bottom: 0.3em;
+  color: var(--text-4);
+  font-family: Lato, Open Sans, Arial, sans-serif;
+  font-size: var(--fs-xs);
+}
+
 .studioStyleGrid {
   display: flex;
   flex-direction: row;

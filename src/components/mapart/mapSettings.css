@@ -372,6 +372,14 @@
   color: var(--accent);
 }
 
+/* "Auto" is a word, not a letter: a lone "A" did not say what it does. */
+.optionTool_auto {
+  width: auto;
+  padding: 0 0.4em;
+  font-family: "kenpixel_mini_square", Lato, sans-serif;
+  letter-spacing: 0.02em;
+}
+
 /* The setting already has the value Auto would give it. */
 .optionTool_set {
   border-color: var(--accent-dim);
@@ -453,4 +461,27 @@
   color: var(--text-5);
   font-family: Lato, Open Sans, Arial, sans-serif;
   font-size: var(--fs-xs);
+}
+
+/* The key to the small buttons next to the settings. */
+.settingsAutoLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+  margin-top: var(--sp-1);
+  color: var(--text-5);
+  font-family: Lato, Open Sans, Arial, sans-serif;
+  font-size: var(--fs-xs);
+}
+
+.settingsAutoLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A picture of a button, not a button. */
+.optionTool_legend {
+  cursor: default;
+  pointer-events: none;
 }

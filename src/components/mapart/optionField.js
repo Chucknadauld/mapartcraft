@@ -5,6 +5,7 @@ import BufferedNumberInput from "./bufferedNumberInput/bufferedNumberInput";
 import { optionControlId } from "./optionControl";
 import { CUSTOM_FIELDS } from "./optionCustomFields";
 import OptionTools from "./optionTools";
+import PeekButton from "./peekButton";
 import { attachWheel, wheelValue } from "./wheelValue";
 
 export { optionControlId };
@@ -26,7 +27,7 @@ const optionLabel = (entry, getLocaleString) => {
    управление справа. Каждому управлению проставляется id, а подпись связана
    с ним через htmlFor — это закрывает требование доступности «16 контролов
    без доступного имени». */
-const OptionField = ({ option, values, handlers, getLocaleString, context }) => {
+const OptionField = ({ option, values, handlers, getLocaleString, context, peekKeys }) => {
   const id = optionControlId(option);
   const label = labelText(option, getLocaleString);
   const tooltip = option.tooltipKey ? getLocaleString(option.tooltipKey) : null;
@@ -62,15 +63,25 @@ const OptionField = ({ option, values, handlers, getLocaleString, context }) => 
 
   const describedBy = tooltip ? descriptionId : undefined;
 
-  /* Auto and Reset buttons, for the settings that have them. */
+  /* Auto and Reset buttons, for the settings that have them, and the eye
+     that shows the map without this change (only when it is changed).
+     A custom field may stand for several settings (peekKeys). */
   const tools = (
-    <OptionTools
-      optionKey={option.key}
-      auto={context ? context.auto : null}
-      value={value}
-      getLocaleString={getLocaleString}
-      showValue={option.type === "range" || option.type === "number" || option.type === "checkbox"}
-    />
+    <React.Fragment>
+      <OptionTools
+        optionKey={option.key}
+        auto={context ? context.auto : null}
+        value={value}
+        getLocaleString={getLocaleString}
+        showValue={option.type === "range" || option.type === "number" || option.type === "checkbox"}
+      />
+      <PeekButton
+        peek={context ? context.peek : null}
+        keys={peekKeys || [option.key]}
+        label={label}
+        getLocaleString={getLocaleString}
+      />
+    </React.Fragment>
   );
 
   const renderControl = () => {

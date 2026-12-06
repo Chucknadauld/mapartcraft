@@ -160,7 +160,7 @@
     "CHECKPOINT-SAVED": "Checkpoint {n} saved.",
     "CHECKPOINT-DROPPED": "The oldest one was removed to save memory.",
     "CHECKPOINT-TOO-LARGE": "This map is too large to keep a checkpoint.",
-    "CHECKPOINT-RESTORE": "Restore",
+    "CHECKPOINT-RESTORE": "↩ Go back to checkpoint {n}",
     "CHECKPOINT-RESTORE-TT": "Put the settings, blocks and pixel edits back to what they were when this checkpoint was made",
     "CHECKPOINT-RESTORED": "Settings of checkpoint {n} restored."
   },
@@ -457,7 +457,8 @@
       "LIGHT": "light",
       "UNOBTAINABLE": "unobtainable"
     },
-    "TITLE": "Local Studio"
+    "TITLE": "Local Studio",
+    "STYLE": "Style"
   },
   "PIXEL-EDITOR": {
     "TITLE": "Pixel editor",
@@ -566,6 +567,18 @@
     "KIND-PIXELART": "pixel art",
     "DEFAULTS": "Restore defaults",
     "DEFAULTS-TT": "Put every setting back to the value the program starts with, including the map size, staircasing and the choice of blocks. The picture stays. The map as it is now is saved as a checkpoint first.",
-    "DEFAULTS-CONFIRM": "Put every setting back to its default? This includes the map size, staircasing and the choice of blocks. The picture stays.\n\nThe map as it is now is saved as a checkpoint first: Restore next to the checkpoint brings it back."
+    "DEFAULTS-CONFIRM": "Put every setting back to its default? This includes the map size, staircasing and the choice of blocks. The picture stays.\n\nThe map as it is now is saved as a checkpoint first: “Go back to checkpoint” above the map brings it back.",
+    "ONE-HINT": "Set the value that suits this picture and palette best",
+    "ONE-SET": "Already set",
+    "LEGEND-AUTO": "the value that suits this picture best",
+    "LEGEND-RESET": "back to the default",
+    "LEGEND-PEEK": "hold to see the map without the change"
+  },
+  "PEEK": {
+    "TT": "Hold to see the map with “{name}” at its default",
+    "GROUP-TT": "Hold to see the map with every setting of “{name}” at its default",
+    "RENDERING": "Making the map without {name}… {percent}%",
+    "SHOWING": "Showing the map without: {name}",
+    "FAILED": "Could not show the map without {name}."
   }
 }

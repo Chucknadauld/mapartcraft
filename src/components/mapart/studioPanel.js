@@ -5,6 +5,8 @@ import { attachWheel, wheelValue } from "./wheelValue";
 
 import "./studioPanel.css";
 import OptionTools from "./optionTools";
+import PeekButton from "./peekButton";
+import { STYLE_KEYS } from "./peek";
 
 class StudioPanel extends Component {
   ditherStrengthRef = React.createRef();
@@ -59,6 +61,7 @@ class StudioPanel extends Component {
       optionValue_dithering_strength,
       onOptionChange_dithering_strength,
       auto,
+      peek,
       getLocaleString,
       detectedPixelScale,
       sessionStatus,
@@ -133,6 +136,12 @@ class StudioPanel extends Component {
               </span>
             ) : null}
           </div>
+          {/* The eye of the style cards: dithering, colour method and the
+              tones a style sets, all back at the default at once. */}
+          <div className="studioStyleHeader">
+            <span>{this.t("STUDIO/STYLE", "Style")}</span>
+            <PeekButton peek={peek} keys={STYLE_KEYS} label={this.t("STUDIO/STYLE", "Style")} group getLocaleString={getLocaleString} />
+          </div>
           <div className="studioStyleGrid">
             {STYLE_PRESETS.map((style) => {
               const description = this.t(style.descriptionKey, style.description);
@@ -170,6 +179,12 @@ class StudioPanel extends Component {
                 getLocaleString={getLocaleString}
                 showValue
               />
+              <PeekButton
+                peek={peek}
+                keys={["optionValue_dithering_strength"]}
+                label={this.t("STUDIO/DITHER-STRENGTH", "Dither strength")}
+                getLocaleString={getLocaleString}
+              />
             </div>
             <input
               ref={this.ditherStrengthRef}
@@ -198,6 +213,12 @@ class StudioPanel extends Component {
               </select>
             </label>
             <OptionTools optionKey="optionValue_resizeMethod" auto={auto} value={optionValue_resizeMethod} getLocaleString={getLocaleString} />
+            <PeekButton
+              peek={peek}
+              keys={["optionValue_resizeMethod", "optionValue_autoDetectPixelScale"]}
+              label={this.t("STUDIO/RESIZE", "Scaling")}
+              getLocaleString={getLocaleString}
+            />
             <label className="studioCheck">
               <input
                 type="checkbox"

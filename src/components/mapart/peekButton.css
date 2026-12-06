@@ -1,0 +1,69 @@
+/* The eye next to a setting: hold it to see the map without the change.
+   Same size and frame as the Auto and Reset buttons next to it. */
+.peekButton {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 1.55em;
+  min-width: 1.55em;
+  height: 1.55em;
+  padding: 0;
+  border: 1px solid var(--border-3);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-3);
+  color: var(--text-4);
+  cursor: pointer;
+  font-size: var(--fs-xs);
+  line-height: 1;
+  /* Holding on a touch screen must not select text or open a menu. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+}
+
+.peekButton:hover,
+.peekButton:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.peekButton:active {
+  border-color: var(--accent);
+  background-color: var(--accent-surface);
+  color: var(--accent);
+}
+
+.peekIcon {
+  width: 1.1em;
+  height: auto;
+  pointer-events: none;
+}
+
+/* In the title of a group: smaller and on the line of the title. */
+.peekButton_group {
+  width: 1.4em;
+  min-width: 1.4em;
+  height: 1.25em;
+  margin-left: var(--sp-1);
+  vertical-align: middle;
+}
+
+/* Next to a setting: on the right, after Auto and Reset when they are there. */
+.optionField .peekButton {
+  margin-left: auto;
+}
+
+.optionField .optionTools + .peekButton {
+  margin-left: 2px;
+}
+
+/* Right after Auto and Reset in the Studio panel, as next to a setting. */
+.studioDitherHeader .optionTools + .peekButton {
+  margin-left: calc(2px - 0.5em);
+}
+
+.studioToggleRow .optionTools + .peekButton {
+  margin-left: calc(2px - 0.8em);
+}

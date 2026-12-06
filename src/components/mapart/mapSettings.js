@@ -1,6 +1,7 @@
 import React, { Component } from "react";
 
 import OptionField from "./optionField";
+import PeekButton, { EyeIcon } from "./peekButton";
 
 import { OPTION_GROUP_TITLES, OPTION_TABS, optionsForGroup } from "./optionSchema";
 
@@ -37,12 +38,34 @@ class MapSettings extends Component {
     });
   }
 
+  /* The settings an eye covers. A custom field is drawn once for all the
+     entries that share it (filterVisibleOptions), so its eye covers them all. */
+  static peekKeysFor(option, groupOptions) {
+    if (!option.custom) return [option.key];
+    return groupOptions.filter((entry) => entry.custom === option.custom).map((entry) => entry.key);
+  }
+
   renderGroup(group, optionValues, optionHandlers, getLocaleString, context) {
-    const options = MapSettings.filterVisibleOptions(optionsForGroup(group), optionValues);
+    const groupOptions = optionsForGroup(group);
+    const options = MapSettings.filterVisibleOptions(groupOptions, optionValues);
     if (options.length === 0) return null;
+    const title = getLocaleString(OPTION_GROUP_TITLES[group]);
+    /* The eye of the group: every visible setting of it at once. Shown when
+       two or more of them are changed; with one, its own eye does the same. */
+    const groupKeys = options.flatMap((option) => MapSettings.peekKeysFor(option, groupOptions));
     return (
       <fieldset className="settingsGroup" key={group}>
-        <legend>{getLocaleString(OPTION_GROUP_TITLES[group])}</legend>
+        <legend>
+          {title}
+          <PeekButton
+            peek={context ? context.peek : null}
+            keys={groupKeys}
+            label={title}
+            group
+            minChanged={2}
+            getLocaleString={getLocaleString}
+          />
+        </legend>
         {options.map((option) => (
           <OptionField
             key={option.key}
@@ -51,6 +74,7 @@ class MapSettings extends Component {
             handlers={optionHandlers}
             getLocaleString={getLocaleString}
             context={context}
+            peekKeys={option.custom ? MapSettings.peekKeysFor(option, groupOptions) : null}
           />
         ))}
         {group === "ditherBalance" ? (
@@ -143,6 +167,27 @@ class MapSettings extends Component {
               {getLocaleString("AUTO/SUMMARY")
                 .replace("{kind}", getLocaleString(`AUTO/KIND-${String(context.auto.kind || "photo").toUpperCase()}`))
                 .replace("{tones}", String(context.auto.tones))}
+            </small>
+            {/* What the small buttons next to the settings do. */}
+            <small className="settingsAutoLegend">
+              <span className="settingsAutoLegendItem">
+                <span className="optionTool optionTool_auto optionTool_legend" aria-hidden="true">
+                  {getLocaleString("AUTO/ONE-TT") || "Auto"}
+                </span>
+                {getLocaleString("AUTO/LEGEND-AUTO") || "the value that suits this picture best"}
+              </span>
+              <span className="settingsAutoLegendItem">
+                <span className="optionTool optionTool_legend" aria-hidden="true">
+                  ↺
+                </span>
+                {getLocaleString("AUTO/LEGEND-RESET") || "back to the default"}
+              </span>
+              <span className="settingsAutoLegendItem">
+                <span className="peekButton optionTool_legend" aria-hidden="true">
+                  <EyeIcon />
+                </span>
+                {getLocaleString("AUTO/LEGEND-PEEK") || "hold to see the map without the change"}
+              </span>
             </small>
           </div>
         ) : null}

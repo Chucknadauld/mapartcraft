@@ -613,12 +613,11 @@ test("every label and tooltip of the fit is translated", () => {
 
 test("the preview sends the fit to the worker and redraws when it changes", () => {
   const preview = fs.readFileSync(path.join(__dirname, "mapPreview.js"), "utf-8");
-  const displayProps = preview.slice(preview.indexOf("const DISPLAY_PROPS = ["), preview.indexOf("];", preview.indexOf("const DISPLAY_PROPS = [")));
-  const sourceProps = preview.slice(preview.indexOf("const SOURCE_PROPS = ["), preview.indexOf("];", preview.indexOf("const SOURCE_PROPS = [")));
+  const { DISPLAY_PROPS, SOURCE_PROPS } = require("./renderProps");
   for (const key of FIT_KEYS) {
-    expect(displayProps).toContain(`"${key}"`);
+    expect(DISPLAY_PROPS).toContain(key);
     // the fit runs in the worker: the source canvas does not have to be redrawn
-    expect(sourceProps).not.toContain(`"${key}"`);
+    expect(SOURCE_PROPS).not.toContain(key);
     expect(preview).toContain(`${key}: ${key}`);
   }
   const controller = fs.readFileSync(path.join(__dirname, "mapartController.js"), "utf-8");

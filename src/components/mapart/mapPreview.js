@@ -28,8 +28,14 @@ import {
 } from "./mapView";
 import PaletteAccuracy from "./paletteAccuracy";
 import { attachWheel, wheelValue } from "./wheelValue";
+import { DISPLAY_PROPS, SOURCE_PROPS } from "./renderProps";
+import { peekKey, peekNeedsSource } from "./peek";
 
 import "./mapPreview.css";
+
+/* Finished peeks that are kept, so that holding the same eye again shows
+   its picture at once. A peek of an 11x11 map is about 8 MB. */
+const PEEK_CACHE_ENTRIES = 4;
 
 const EDITOR_TOOLS = [
   ["paint", "PIXEL-EDITOR/TOOL-BRUSH", "Brush", "B"],
@@ -64,92 +70,6 @@ const EDITOR_TOOL_KEYS = {
 };
 
 const EDITOR_SHAPE_TOOLS = ["line", "rect", "ellipse"];
-
-// The properties that make the source canvas (the uploaded image) change.
-const SOURCE_PROPS = [
-  "coloursJSON",
-  "selectedBlocks",
-  "disabledTones",
-  "optionValue_mapSize_x",
-  "optionValue_mapSize_y",
-  "optionValue_cropImage",
-  "optionValue_cropImage_zoom",
-  "optionValue_cropImage_percent_x",
-  "optionValue_cropImage_percent_y",
-  "optionValue_staircasing",
-  "optionValue_preprocessingEnabled",
-  "preProcessingValue_brightness",
-  "preProcessingValue_contrast",
-  "preProcessingValue_saturation",
-  "preProcessingValue_backgroundColourSelect",
-  "preProcessingValue_backgroundColour",
-  "preProcessingValue_gamma",
-  "preProcessingValue_autoLevels",
-  "optionValue_resizeMethod",
-  "optionValue_pixelPerfect",
-  "optionValue_autoDetectPixelScale",
-  "uploadedImage",
-];
-
-// The properties that make the dithered map change.
-const DISPLAY_PROPS = [
-  "coloursJSON",
-  "selectedBlocks",
-  "disabledTones",
-  "optionValue_modeNBTOrMapdat",
-  "optionValue_mapSize_x",
-  "optionValue_mapSize_y",
-  "optionValue_cropImage",
-  "optionValue_cropImage_zoom",
-  "optionValue_cropImage_percent_x",
-  "optionValue_cropImage_percent_y",
-  "optionValue_staircasing",
-  "optionValue_whereSupportBlocks",
-  "optionValue_transparency",
-  "optionValue_transparencyTolerance",
-  "optionValue_betterColour",
-  "optionValue_dithering",
-  "optionValue_dithering_propagation_red",
-  "optionValue_dithering_propagation_green",
-  "optionValue_dithering_propagation_blue",
-  "optionValue_dithering_strength",
-  "optionValue_improvedPatternDithering",
-  "optionValue_patternPairMode",
-  "optionValue_cleanup_enabled",
-  "optionValue_cleanup_denoise",
-  "optionValue_cleanup_denoiseMethod",
-  "optionValue_cleanup_edges",
-  "optionValue_cleanup_despeckle",
-  "optionValue_cleanup_paletteIslands",
-  "optionValue_cleanup_colours",
-  "optionValue_cleanup_coloursPerceptual",
-  "optionValue_cleanup_islandsSmart",
-  "optionValue_cleanup_adaptiveDither",
-  "optionValue_preprocessingEnabled",
-  "preProcessingValue_brightness",
-  "preProcessingValue_contrast",
-  "preProcessingValue_saturation",
-  "preProcessingValue_backgroundColourSelect",
-  "preProcessingValue_backgroundColour",
-  "preProcessingValue_gamma",
-  "preProcessingValue_autoLevels",
-  // The palette fit runs in the worker, so it only changes the dithered map.
-  "optionValue_paletteFit_enabled",
-  "optionValue_paletteFit_strength",
-  "optionValue_paletteFit_solid",
-  "optionValue_paletteFit_smooth",
-  "optionValue_paletteFit_detail",
-  "optionValue_dithering_background",
-  "optionValue_resizeMethod",
-  "optionValue_pixelPerfect",
-  "optionValue_autoDetectPixelScale",
-  "optionValue_style",
-  "optionValue_paletteStrategy",
-  "optionValue_maxTones",
-  "optionValue_dithering_rotation",
-  "uploadedImage",
-  "pixelEdits",
-];
 
 // Sliders. Dragging one of them changes the value many times per second, and
 // every change used to start a full render of the map. These are throttled
@@ -205,6 +125,8 @@ class MapPreview extends Component {
     /* Whether the Before/after button is on: the picture chosen in
        compareTarget is shown over the map instead of the current result. */
     compareBefore: false,
+    /* An eye next to a setting is held: { label, progress, ready, failed }. */
+    peek: null,
     /* "original" (the picture before conversion) or the id of a checkpoint. */
     compareTarget: "original",
     /* Remembered pictures of the map, oldest first. */
@@ -281,7 +203,16 @@ class MapPreview extends Component {
     this.refreshTimer = null;
     this.workerInitColoursJSON = null;
     this.resampleRequestId = 0;
-    this.pendingResample = null;
+    /* One waiting resize per channel: "main" is the map, "peek" the picture
+       of an eye that is held (see startPeek). */
+    this.pendingResamples = { main: null, peek: null };
+    /* Peek: an eye next to a setting is held. See startPeek. */
+    this.peekWorker = null;
+    this.peekWorkerColoursJSON = null;
+    this.peekJob = null;
+    this.peekWanted = null;
+    this.peekCache = new Map();
+    this.peekRequestId = 0;
     this.mapCanvasWorker.onmessage = this.handleWorkerMessage;
     this.resampleWorker.onmessage = this.handleResampleMessage;
   }
@@ -315,7 +246,6 @@ class MapPreview extends Component {
   onlySlowPropsChanged(prevProps) {
     return !FAST_PROPS.some((prop) => prevProps[prop] !== this.props[prop]);
   }
-
 
   componentDidMount() {
     window.addEventListener("keydown", this.handleEditorKeyDown, true);
@@ -360,7 +290,9 @@ class MapPreview extends Component {
     }
     /* The zoomed-out copy is redrawn when its size or what it shows changes. */
     const proxy = this.canvasRef_proxy.current;
-    const proxyKey = proxy ? `${proxy.width}x${proxy.height}|${this.state.compareBefore}|${this.state.compareTarget}` : "";
+    const proxyKey = proxy
+      ? `${proxy.width}x${proxy.height}|${this.state.compareBefore}|${this.state.compareTarget}|${this.isOverlayShown() && !this.state.compareBefore}`
+      : "";
     if (proxyKey !== this.proxyKey) {
       this.proxyKey = proxyKey;
       this.drawViewProxy();
@@ -496,7 +428,7 @@ class MapPreview extends Component {
   drawViewProxy = () => {
     const proxy = this.canvasRef_proxy.current;
     if (!proxy) return false;
-    const compare = this.state.compareBefore ? this.canvasRef_compare.current : null;
+    const compare = this.isOverlayShown() ? this.canvasRef_compare.current : null;
     const source = compare || this.canvasRef_display.current;
     return drawDownscaled(proxy.getContext("2d"), source, proxy.width, proxy.height, (width, height) => {
       const canvas = document.createElement("canvas");
@@ -1256,8 +1188,8 @@ class MapPreview extends Component {
     );
   };
 
-  closestSmoothColourTo(colourHex) {
-    const { coloursJSON, selectedBlocks, disabledTones, optionValue_modeNBTOrMapdat, optionValue_staircasing } = this.props;
+  closestSmoothColourTo(colourHex, props = this.props) {
+    const { coloursJSON, selectedBlocks, disabledTones, optionValue_modeNBTOrMapdat, optionValue_staircasing } = props;
     const rgbGroups_input = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(colourHex);
     const colourRGB_input = [parseInt(rgbGroups_input[1], 16), parseInt(rgbGroups_input[2], 16), parseInt(rgbGroups_input[3], 16)];
     const mapMode = Object.values(MapModes).find((mode) => mode.uniqueId === optionValue_modeNBTOrMapdat);
@@ -1317,7 +1249,7 @@ class MapPreview extends Component {
     };
   }
 
-  drawLanczosIntoSource(ctx_source, drawSource, cropRect, backgroundColour, filterValue) {
+  drawLanczosIntoSource(ctx_source, drawSource, cropRect, backgroundColour, filterValue, channel, done) {
     const targetWidth = ctx_source.canvas.width;
     const targetHeight = ctx_source.canvas.height;
     // A cheap high-quality pass down to at most 2x the target keeps Lanczos
@@ -1364,7 +1296,7 @@ class MapPreview extends Component {
     // milliseconds and the interface must not freeze while it does.
     this.resampleRequestId += 1;
     const requestId = this.resampleRequestId;
-    this.pendingResample = { requestId, ctx_source, targetWidth, targetHeight };
+    this.pendingResamples[channel] = { requestId, ctx_source, targetWidth, targetHeight, done };
     this.resampleWorker.postMessage(
       {
         head: "RESAMPLE",
@@ -1387,21 +1319,23 @@ class MapPreview extends Component {
 
   handleResampleMessage = (e) => {
     const data = e.data;
-    const pending = this.pendingResample;
-    if (!pending) return;
+    /* Results of an older resize of the same channel are not waited for. */
+    const channel = Object.keys(this.pendingResamples).find(
+      (name) => this.pendingResamples[name] && this.pendingResamples[name].requestId === data.requestId
+    );
+    if (!channel) return;
+    const pending = this.pendingResamples[channel];
+    this.pendingResamples[channel] = null;
     if (data.head === "ERROR") {
       console.error("The image resize worker failed:", data.body && data.body.message);
-      this.pendingResample = null;
-      this.onSourceCanvasReady();
+      pending.done();
       return;
     }
     if (data.head !== "RESAMPLED") return;
-    if (data.requestId !== pending.requestId) return; // an older resize
-    this.pendingResample = null;
     const ctx_source = pending.ctx_source;
     if (!ctx_source || ctx_source.canvas.width !== pending.targetWidth) return; // the canvas changed in the meantime
     ctx_source.putImageData(new ImageData(data.body.data, data.body.width, data.body.height), 0, 0);
-    this.onSourceCanvasReady();
+    pending.done();
   };
 
   applyPreprocessTone(ctx_source, gamma, autoLevels) {
@@ -1482,6 +1416,16 @@ class MapPreview extends Component {
   }
 
   updateCanvas_source() {
+    if (!this.props.uploadedImage) return;
+    const ctx_source = this.canvasRef_source.current.getContext("2d");
+    this.drawSourceCanvas(ctx_source, this.props, "main", () => this.onSourceCanvasReady());
+  }
+
+  /* Draws the uploaded picture, scaled, cropped and preprocessed with the
+     settings in `props`, into `ctx_source`, then calls `done`. The map uses
+     it with its own props; a peek (startPeek) with the props of the peek on
+     a canvas of its own. Only the map reports the detected pixel scale. */
+  drawSourceCanvas(ctx_source, props, channel, done) {
     const {
       selectedBlocks,
       optionValue_preprocessingEnabled,
@@ -1501,11 +1445,9 @@ class MapPreview extends Component {
       optionValue_cropImage_percent_x,
       optionValue_cropImage_percent_y,
       onPixelScaleDetected,
-    } = this.props;
-    if (!uploadedImage) return;
+    } = props;
+    const isMain = channel === "main";
 
-    const { canvasRef_source } = this;
-    const ctx_source = canvasRef_source.current.getContext("2d");
     const resizeMethod = ["pixel", "smooth", "lanczos"].includes(optionValue_resizeMethod)
       ? optionValue_resizeMethod
       : optionValue_pixelPerfect
@@ -1513,11 +1455,13 @@ class MapPreview extends Component {
         : "smooth";
     const detectedScale =
       resizeMethod === "pixel" && optionValue_autoDetectPixelScale ? detectPixelScale(uploadedImage) : 1;
-    if (this.state.detectedPixelScale !== detectedScale) {
-      this.setState({ detectedPixelScale: detectedScale });
-      if (onPixelScaleDetected) onPixelScaleDetected(detectedScale);
-    } else if (onPixelScaleDetected) {
-      onPixelScaleDetected(detectedScale);
+    if (isMain) {
+      if (this.state.detectedPixelScale !== detectedScale) {
+        this.setState({ detectedPixelScale: detectedScale });
+        if (onPixelScaleDetected) onPixelScaleDetected(detectedScale);
+      } else if (onPixelScaleDetected) {
+        onPixelScaleDetected(detectedScale);
+      }
     }
 
     let drawSource = uploadedImage;
@@ -1547,7 +1491,7 @@ class MapPreview extends Component {
         preProcessingValue_backgroundColourSelect === BackgroundColourModes.SMOOTH.uniqueId &&
         !Object.values(selectedBlocks).every((selectedBlockId) => selectedBlockId === "-1")
       ) {
-        backgroundColour = this.closestSmoothColourTo(preProcessingValue_backgroundColour);
+        backgroundColour = this.closestSmoothColourTo(preProcessingValue_backgroundColour, props);
       } else {
         backgroundColour = preProcessingValue_backgroundColour;
       }
@@ -1565,16 +1509,17 @@ class MapPreview extends Component {
       optionValue_cropImage_percent_x,
       optionValue_cropImage_percent_y
     );
+    const finish = () => this.finishSourceCanvas(ctx_source, props, done);
 
     ctx_source.clearRect(0, 0, ctx_source.canvas.width, ctx_source.canvas.height);
     if (resizeMethod === "lanczos") {
       ctx_source.filter = "none";
-      const resampling = this.drawLanczosIntoSource(ctx_source, drawSource, cropRect, backgroundColour, filterValue);
+      const resampling = this.drawLanczosIntoSource(ctx_source, drawSource, cropRect, backgroundColour, filterValue, channel, finish);
       if (resampling) {
         // The resize runs in a worker, the rest waits for its result.
         return;
       }
-      this.finishSourceCanvas(ctx_source);
+      finish();
       return;
     }
     ctx_source.imageSmoothingEnabled = resizeMethod !== "pixel";
@@ -1598,20 +1543,20 @@ class MapPreview extends Component {
     );
     ctx_source.filter = "none";
 
-    this.finishSourceCanvas(ctx_source);
+    finish();
   }
 
   // The gamma and the auto levels are applied to the finished source image.
-  finishSourceCanvas(ctx_source) {
+  finishSourceCanvas(ctx_source, props, done) {
     const {
       optionValue_preprocessingEnabled,
       preProcessingValue_gamma,
       preProcessingValue_autoLevels,
-    } = this.props;
+    } = props;
     if (optionValue_preprocessingEnabled && (preProcessingValue_gamma !== 100 || preProcessingValue_autoLevels)) {
       this.applyPreprocessTone(ctx_source, preProcessingValue_gamma, preProcessingValue_autoLevels);
     }
-    this.onSourceCanvasReady();
+    done();
   }
 
   // The source canvas is ready, the dithered map can be calculated now.
@@ -1652,12 +1597,10 @@ class MapPreview extends Component {
   // Sends the current settings to the worker. Does nothing while a render is
   // running; the render that is already running is then thrown away and this
   // one is started as soon as it is done.
-  flushRender() {
-    if (!this.renderPending) return;
-    if (this.renderInFlight) return;
-    const { canvasRef_source } = this;
+  /* The settings of one render, as the worker expects them. The map sends
+     its own props; a peek (startPeek) the props with its patch over them. */
+  buildRenderBody(props, canvasImageData) {
     const {
-      coloursJSON,
       selectedBlocks,
       disabledTones,
       optionValue_modeNBTOrMapdat,
@@ -1696,11 +1639,64 @@ class MapPreview extends Component {
       optionValue_paletteFit_detail,
       optionValue_dithering_background,
       pixelEdits,
-      onMapPreviewWorker_begin,
-    } = this.props;
+    } = props;
+    return {
+      canvasImageData: {
+        data: canvasImageData.data,
+        width: canvasImageData.width,
+        height: canvasImageData.height,
+      },
+      selectedBlocks: selectedBlocks,
+      disabledTones: disabledTones,
+      optionValue_modeNBTOrMapdat: optionValue_modeNBTOrMapdat,
+      optionValue_mapSize_x: optionValue_mapSize_x,
+      optionValue_mapSize_y: optionValue_mapSize_y,
+      optionValue_staircasing: optionValue_staircasing,
+      optionValue_whereSupportBlocks: optionValue_whereSupportBlocks,
+      optionValue_transparency: optionValue_transparency,
+      optionValue_transparencyTolerance: optionValue_transparencyTolerance,
+      optionValue_betterColour: optionValue_betterColour,
+      optionValue_dithering: optionValue_dithering,
+      optionValue_dithering_propagation_red: optionValue_dithering_propagation_red,
+      optionValue_dithering_propagation_green: optionValue_dithering_propagation_green,
+      optionValue_dithering_propagation_blue: optionValue_dithering_propagation_blue,
+      optionValue_dithering_strength: optionValue_dithering_strength,
+      optionValue_improvedPatternDithering: optionValue_improvedPatternDithering,
+      optionValue_patternPairMode: optionValue_patternPairMode,
+      optionValue_cleanup_enabled: optionValue_cleanup_enabled,
+      optionValue_cleanup_denoise: optionValue_cleanup_denoise,
+      optionValue_cleanup_denoiseMethod: optionValue_cleanup_denoiseMethod,
+      optionValue_cleanup_edges: optionValue_cleanup_edges,
+      optionValue_cleanup_despeckle: optionValue_cleanup_despeckle,
+      optionValue_cleanup_paletteIslands: optionValue_cleanup_paletteIslands,
+      optionValue_cleanup_colours: optionValue_cleanup_colours,
+      optionValue_cleanup_coloursPerceptual: optionValue_cleanup_coloursPerceptual,
+      optionValue_cleanup_islandsSmart: optionValue_cleanup_islandsSmart,
+      optionValue_cleanup_adaptiveDither: optionValue_cleanup_adaptiveDither,
+      optionValue_style: optionValue_style,
+      optionValue_paletteStrategy: optionValue_paletteStrategy,
+      optionValue_maxTones: optionValue_maxTones,
+      optionValue_dithering_rotation: optionValue_dithering_rotation,
+      optionValue_paletteFit_enabled: optionValue_paletteFit_enabled,
+      optionValue_paletteFit_strength: optionValue_paletteFit_strength,
+      optionValue_paletteFit_solid: optionValue_paletteFit_solid,
+      optionValue_paletteFit_smooth: optionValue_paletteFit_smooth,
+      optionValue_paletteFit_detail: optionValue_paletteFit_detail,
+      optionValue_dithering_background: optionValue_dithering_background,
+      pixelEdits: pixelEdits || {},
+    };
+  }
+
+  flushRender() {
+    if (!this.renderPending) return;
+    if (this.renderInFlight) return;
+    const { canvasRef_source } = this;
+    const { coloursJSON, onMapPreviewWorker_begin } = this.props;
 
     this.renderPending = false;
     this.renderInFlight = true;
+    /* The map changes: pictures of a peek made from the old map are wrong. */
+    this.resetPeek();
     this.renderRequestId += 1;
     const requestId = this.renderRequestId;
     this.renderStartedAt = performance.now();
@@ -1746,51 +1742,7 @@ class MapPreview extends Component {
     this.mapCanvasWorker.postMessage(
       {
         head: "PIXELS",
-        body: {
-          canvasImageData: {
-            data: canvasImageData.data,
-            width: canvasImageData.width,
-            height: canvasImageData.height,
-          },
-          selectedBlocks: selectedBlocks,
-          disabledTones: disabledTones,
-          optionValue_modeNBTOrMapdat: optionValue_modeNBTOrMapdat,
-          optionValue_mapSize_x: optionValue_mapSize_x,
-          optionValue_mapSize_y: optionValue_mapSize_y,
-          optionValue_staircasing: optionValue_staircasing,
-          optionValue_whereSupportBlocks: optionValue_whereSupportBlocks,
-          optionValue_transparency: optionValue_transparency,
-          optionValue_transparencyTolerance: optionValue_transparencyTolerance,
-          optionValue_betterColour: optionValue_betterColour,
-          optionValue_dithering: optionValue_dithering,
-          optionValue_dithering_propagation_red: optionValue_dithering_propagation_red,
-          optionValue_dithering_propagation_green: optionValue_dithering_propagation_green,
-          optionValue_dithering_propagation_blue: optionValue_dithering_propagation_blue,
-          optionValue_dithering_strength: optionValue_dithering_strength,
-          optionValue_improvedPatternDithering: optionValue_improvedPatternDithering,
-          optionValue_patternPairMode: optionValue_patternPairMode,
-          optionValue_cleanup_enabled: optionValue_cleanup_enabled,
-          optionValue_cleanup_denoise: optionValue_cleanup_denoise,
-          optionValue_cleanup_denoiseMethod: optionValue_cleanup_denoiseMethod,
-          optionValue_cleanup_edges: optionValue_cleanup_edges,
-          optionValue_cleanup_despeckle: optionValue_cleanup_despeckle,
-          optionValue_cleanup_paletteIslands: optionValue_cleanup_paletteIslands,
-          optionValue_cleanup_colours: optionValue_cleanup_colours,
-          optionValue_cleanup_coloursPerceptual: optionValue_cleanup_coloursPerceptual,
-          optionValue_cleanup_islandsSmart: optionValue_cleanup_islandsSmart,
-          optionValue_cleanup_adaptiveDither: optionValue_cleanup_adaptiveDither,
-          optionValue_style: optionValue_style,
-          optionValue_paletteStrategy: optionValue_paletteStrategy,
-          optionValue_maxTones: optionValue_maxTones,
-          optionValue_dithering_rotation: optionValue_dithering_rotation,
-          optionValue_paletteFit_enabled: optionValue_paletteFit_enabled,
-          optionValue_paletteFit_strength: optionValue_paletteFit_strength,
-          optionValue_paletteFit_solid: optionValue_paletteFit_solid,
-          optionValue_paletteFit_smooth: optionValue_paletteFit_smooth,
-          optionValue_paletteFit_detail: optionValue_paletteFit_detail,
-          optionValue_dithering_background: optionValue_dithering_background,
-          pixelEdits: pixelEdits || {},
-        },
+        body: this.buildRenderBody(this.props, canvasImageData),
         requestId: requestId,
       },
       // The pixels are handed over instead of being copied. The buffer is not
@@ -1883,9 +1835,11 @@ class MapPreview extends Component {
 
   drawCompareOverlay = () => {
     const overlay = this.canvasRef_compare.current;
-    if (!overlay || !this.state.compareBefore) return false;
+    if (!overlay || !this.isOverlayShown()) return false;
     const context = overlay.getContext("2d");
-    const checkpoint = this.getCheckpoint(this.state.compareTarget);
+    /* A held eye wins over Before/after. */
+    const peekImage = this.state.peek && this.state.peek.ready ? this.peekShownImage : null;
+    const checkpoint = peekImage ? { imageData: peekImage } : this.getCheckpoint(this.state.compareTarget);
     const drawn = checkpoint
       ? drawCompareCheckpoint(context, checkpoint.imageData, overlay.width, overlay.height, (width, height) => {
           const canvas = document.createElement("canvas");
@@ -1984,6 +1938,175 @@ class MapPreview extends Component {
       viewStatus: "",
     });
   };
+
+  /* ---------------------------------------------------------------------
+     Peek: an eye next to a setting is held.
+
+     The controller works out which settings the eye covers and their
+     default values (peek.js, peekPatch) and calls startPeek with them. The
+     map is then rendered once more with those values, by a worker of its
+     own, and shown on the compare canvas while the eye is held. The map
+     itself, its materials and the export are never touched.
+
+     A render that is not finished when the eye is let go keeps going: its
+     picture is kept, and holding the same eye again shows it at once.
+     Holding another eye stops it. Any new render of the map makes the kept
+     pictures out of date, so they are dropped (resetPeek).
+     --------------------------------------------------------------------- */
+  isOverlayShown = (state = this.state) => state.compareBefore || !!(state.peek && state.peek.ready);
+
+  startPeek = (patch, label) => {
+    if (!this.props.uploadedImage || !patch || Object.keys(patch).length === 0) return;
+    const key = peekKey(patch);
+    this.peekWanted = { key, label };
+    const cached = this.peekCache.get(key);
+    if (cached) {
+      this.showPeek(cached);
+      return;
+    }
+    this.setState({ peek: { label, progress: 0, ready: false, failed: false } });
+    if (this.peekJob && this.peekJob.key === key) return; // already being rendered
+    this.runPeek(key, patch);
+  };
+
+  endPeek = () => {
+    this.peekWanted = null;
+    this.peekShownImage = null;
+    if (!this.state.peek) return;
+    /* Before/after may still be on: its picture comes back. */
+    this.setState({ peek: null }, () => (this.state.compareBefore ? this.drawCompareOverlay() : this.drawViewProxy()));
+  };
+
+  showPeek(imageData) {
+    if (!this.peekWanted) return;
+    this.peekShownImage = imageData;
+    this.setState({ peek: { label: this.peekWanted.label, progress: 1, ready: true, failed: false } }, this.drawCompareOverlay);
+  }
+
+  getPeekWorker() {
+    if (!this.peekWorker) {
+      this.peekWorker = new WorkerBuilder(MapCanvasWorker);
+      this.peekWorker.onmessage = this.handlePeekWorkerMessage;
+      this.peekWorkerColoursJSON = null;
+    }
+    return this.peekWorker;
+  }
+
+  /* Stops the peek render that is running, if any. A busy worker cannot be
+     interrupted, so it is thrown away; the next peek makes a new one. */
+  stopPeekJob() {
+    if (this.peekJob && this.peekWorker) {
+      this.peekWorker.terminate();
+      this.peekWorker = null;
+    }
+    this.peekJob = null;
+    this.pendingResamples.peek = null;
+  }
+
+  /* The map is rendered again: every kept peek is out of date. */
+  resetPeek() {
+    this.stopPeekJob();
+    this.peekCache.clear();
+    if (this.state.peek) this.endPeek();
+  }
+
+  runPeek(key, patch) {
+    this.stopPeekJob();
+    this.peekRequestId += 1;
+    const requestId = this.peekRequestId;
+    this.peekJob = { key, requestId };
+    const props = { ...this.props, ...patch };
+    const sourceCanvas = this.canvasRef_source.current;
+    if (!sourceCanvas) return;
+
+    const fail = (error) => {
+      console.error("The peek render failed:", error);
+      this.peekJob = null;
+      if (this.peekWanted && this.peekWanted.key === key) {
+        this.setState({ peek: { label: this.peekWanted.label, progress: 0, ready: false, failed: true } });
+      }
+    };
+    const send = (context) => {
+      if (!this.peekJob || this.peekJob.requestId !== requestId) return; // replaced in the meantime
+      let imageData;
+      try {
+        imageData = context.getImageData(0, 0, context.canvas.width, context.canvas.height);
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      const worker = this.getPeekWorker();
+      if (this.peekWorkerColoursJSON !== props.coloursJSON) {
+        this.peekWorkerColoursJSON = props.coloursJSON;
+        worker.postMessage({
+          head: "INIT",
+          body: {
+            coloursJSON: props.coloursJSON,
+            MapModes: MapModes,
+            WhereSupportBlocksModes: WhereSupportBlocksModes,
+            ColourMethods: ColourMethods,
+            DitherMethods: DitherMethods,
+          },
+          requestId: requestId,
+        });
+      }
+      worker.postMessage({ head: "PIXELS", body: this.buildRenderBody(props, imageData), requestId: requestId }, [imageData.data.buffer]);
+    };
+
+    /* Settings such as scaling, crop or brightness change the picture before
+       it is converted: the peek prepares a copy of its own. So does a peek
+       while the map's own copy is still being resized. */
+    if (peekNeedsSource(patch) || this.pendingResamples.main) {
+      const canvas = document.createElement("canvas");
+      canvas.width = sourceCanvas.width;
+      canvas.height = sourceCanvas.height;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      try {
+        this.drawSourceCanvas(context, props, "peek", () => send(context));
+      } catch (error) {
+        fail(error);
+      }
+      return;
+    }
+    send(sourceCanvas.getContext("2d"));
+  }
+
+  handlePeekWorkerMessage = (e) => {
+    const data = e.data;
+    const job = this.peekJob;
+    if (!job || data.requestId !== job.requestId) return;
+    const wanted = this.peekWanted && this.peekWanted.key === job.key;
+    if (data.head === "PROGRESS_REPORT") {
+      if (wanted && this.state.peek && !this.state.peek.ready) {
+        this.setState({ peek: { ...this.state.peek, progress: data.body } });
+      }
+      return;
+    }
+    if (data.head === "ERROR") {
+      this.stopPeekJob();
+      if (wanted) this.setState({ peek: { ...this.state.peek, ready: false, failed: true } });
+      console.error("The peek worker failed:", data.body && data.body.message);
+      return;
+    }
+    if (data.head !== "PIXELS_MATERIALS_CURRENTSELECTEDBLOCKS") return;
+    this.peekJob = null;
+    const pixels = data.body.pixels;
+    const imageData =
+      typeof ImageData !== "undefined" && pixels instanceof ImageData ? pixels : new ImageData(pixels.data, pixels.width, pixels.height);
+    this.peekCache.set(job.key, imageData);
+    while (this.peekCache.size > PEEK_CACHE_ENTRIES) this.peekCache.delete(this.peekCache.keys().next().value);
+    if (wanted) this.showPeek(imageData);
+  };
+
+  getPeekStatus() {
+    const { peek } = this.state;
+    if (!peek) return null;
+    if (peek.failed) return this.t("PEEK/FAILED", "Could not show the map without {name}.").replace("{name}", peek.label);
+    if (peek.ready) return this.t("PEEK/SHOWING", "Showing the map without: {name}").replace("{name}", peek.label);
+    return this.t("PEEK/RENDERING", "Making the map without {name}… {percent}%")
+      .replace("{name}", peek.label)
+      .replace("{percent}", String(Math.round((peek.progress || 0) * 100)));
+  }
 
   resetEditorHistory = () => {
     this.editorUndo = [];
@@ -2637,6 +2760,7 @@ class MapPreview extends Component {
   };
 
   componentWillUnmount() {
+    if (this.peekWorker) this.peekWorker.terminate();
     window.removeEventListener("keydown", this.handleEditorKeyDown, true);
     window.removeEventListener("keydown", this.handleViewKeyDown);
     window.removeEventListener("resize", this.measureFit);
@@ -2708,6 +2832,9 @@ class MapPreview extends Component {
        at from a distance; at 1:1 and above every block stays sharp. */
     const smoothClass = viewScale < 1 ? " mapCanvasSmooth" : "";
     const showProxy = this.needsViewProxy(viewScale);
+    const overlayShown = this.isOverlayShown();
+    const selectedCheckpoint = this.getCheckpoint(this.state.compareTarget);
+    const peekStatus = this.getPeekStatus();
     const devicePixelRatio = window.devicePixelRatio || 1;
     const proxyWidth = Math.max(1, Math.round(canvasWidth * devicePixelRatio));
     const proxyHeight = Math.max(1, Math.round((canvasWidth * devicePixelRatio * optionValue_mapSize_y) / optionValue_mapSize_x));
@@ -2920,33 +3047,40 @@ class MapPreview extends Component {
               >
                 {this.t("MAP-PREVIEW/CHECKPOINT-ADD", "+ Checkpoint")}
               </button>
-              <button
-                type="button"
-                onClick={this.restoreCheckpoint}
-                disabled={compareTarget === "original"}
-                title={this.t("MAP-PREVIEW/CHECKPOINT-RESTORE-TT", "Put the settings, blocks and pixel edits back to what they were when this checkpoint was made")}
-              >
-                {this.t("MAP-PREVIEW/CHECKPOINT-RESTORE", "Restore")}
-              </button>
-              <button
-                type="button"
-                onClick={this.removeCheckpoint}
-                disabled={compareTarget === "original"}
-                title={this.t("MAP-PREVIEW/CHECKPOINT-DELETE-TT", "Delete the chosen checkpoint")}
-                aria-label={this.t("MAP-PREVIEW/CHECKPOINT-DELETE-TT", "Delete the chosen checkpoint")}
-              >
-                ✕
-              </button>
+              {/* Going back to a checkpoint and deleting it only make sense
+                  when one is chosen in the list: the buttons appear then,
+                  and say which checkpoint they act on. */}
+              {selectedCheckpoint ? (
+                <React.Fragment>
+                  <button
+                    type="button"
+                    className="checkpointGoBack"
+                    onClick={this.restoreCheckpoint}
+                    title={this.t("MAP-PREVIEW/CHECKPOINT-RESTORE-TT", "Put the settings, blocks and pixel edits back to what they were when this checkpoint was made")}
+                  >
+                    {this.t("MAP-PREVIEW/CHECKPOINT-RESTORE", "↩ Go back to checkpoint {n}").replace("{n}", String(selectedCheckpoint.number))}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={this.removeCheckpoint}
+                    title={this.t("MAP-PREVIEW/CHECKPOINT-DELETE-TT", "Delete the chosen checkpoint")}
+                    aria-label={this.t("MAP-PREVIEW/CHECKPOINT-DELETE-TT", "Delete the chosen checkpoint")}
+                  >
+                    ✕
+                  </button>
+                </React.Fragment>
+              ) : null}
             </span>
             <span className="mapViewStatus" role="status">
-              {compareBefore
-                ? this.t("MAP-PREVIEW/COMPARE-SHOWING", "Showing: {name}").replace("{name}", this.getCompareTargetLabel())
-                : viewStatus}
+              {peekStatus ||
+                (compareBefore
+                  ? this.t("MAP-PREVIEW/COMPARE-SHOWING", "Showing: {name}").replace("{name}", this.getCompareTargetLabel())
+                  : viewStatus)}
             </span>
           </div>
         </div>
         <div
-          className={`mapViewport${compareBefore ? " mapViewportComparing" : ""}`}
+          className={`mapViewport${overlayShown ? " mapViewportComparing" : ""}`}
           ref={this.viewportRef}
           style={fullscreen || !viewportMaxHeight ? undefined : { maxHeight: `${viewportMaxHeight}px` }}
           onPointerDown={this.onViewPointerDown}
@@ -2975,7 +3109,7 @@ class MapPreview extends Component {
             />
           ) : null}
           <canvas
-            className={`mapCanvas${editorEnabled ? " mapCanvasEditing" : ""}${smoothClass}${compareBefore || showProxy ? " mapCanvasCovered" : ""}`}
+            className={`mapCanvas${editorEnabled ? " mapCanvasEditing" : ""}${smoothClass}${overlayShown || showProxy ? " mapCanvasCovered" : ""}`}
             width={128 * optionValue_mapSize_x}
             height={128 * optionValue_mapSize_y}
             ref={this.canvasRef_display}
@@ -3008,7 +3142,7 @@ class MapPreview extends Component {
           {/* The picture the map is compared with. It exists only while the
               comparison is on: every extra canvas of a large map costs a
               lot of memory. */}
-          {compareBefore ? (
+          {overlayShown ? (
             <canvas
               className={`compareOverlay${smoothClass}${showProxy ? " mapCanvasCovered" : ""}`}
               width={128 * optionValue_mapSize_x}

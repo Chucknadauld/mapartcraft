@@ -19,6 +19,7 @@ import {
   singleOptionChange,
 } from "./autoTune";
 import { detectPixelScale } from "./pixelPerfect";
+import { peekPatch } from "./peek";
 import { estimateMapSize, estimateRenderSeconds, getMaxMapSize, isBigMap } from "./canvasLimits";
 import { colourSetsPresentInImage, findDominantColours, suggestBlocksForColours } from "./autoPalette";
 import { clearSession, loadSession, loadSettings, downloadBlob, saveSession, saveSettings } from "../../studioStorage";
@@ -1043,6 +1044,27 @@ class MapartController extends Component {
     return this.autoPanelCache;
   }
 
+  /* Peek: an eye next to a setting is held (peekButton.js). The map is
+     shown with those settings at their defaults until it is let go. */
+  peekStart = (keys, label) => {
+    if (!this.mapPreview || !this.mapPreview.startPeek) return;
+    this.mapPreview.startPeek(peekPatch(keys, this.state, this.defaultOptionValues), label);
+  };
+
+  peekEnd = () => {
+    if (this.mapPreview && this.mapPreview.endPeek) this.mapPreview.endPeek();
+  };
+
+  /* A new object for every render: the eyes compare the current values. */
+  getPeek() {
+    return {
+      values: this.state,
+      defaults: this.defaultOptionValues,
+      start: this.peekStart,
+      end: this.peekEnd,
+    };
+  }
+
   onPixelScaleDetected = (scale) => {
     if (scale !== this.state.detectedPixelScale) this.setState({ detectedPixelScale: scale });
   };
@@ -2063,6 +2085,7 @@ class MapartController extends Component {
       viewOnline_NBT,
       viewOnline_3D,
     } = this.state;
+    const peek = this.getPeek();
     return (
       <React.Fragment>
         <div className="mapartController">
@@ -2077,6 +2100,7 @@ class MapartController extends Component {
           optionValue_resizeMethod={optionValue_resizeMethod}
           onOptionChange_resizeMethod={this.onOptionChange_resizeMethod}
           auto={this.getAutoPanel()}
+          peek={peek}
           optionValue_pixelPerfect={optionValue_pixelPerfect}
           onOptionChange_pixelPerfect={this.onOptionChange_pixelPerfect}
           optionValue_autoDetectPixelScale={optionValue_autoDetectPixelScale}
@@ -2221,6 +2245,7 @@ class MapartController extends Component {
                 coloursJSON,
                 onApplyCleanupPreset: this.applyCleanupPreset,
                 auto: this.getAutoPanel(),
+                peek: peek,
               }}
             />
         </div>
