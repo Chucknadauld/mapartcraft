@@ -15,8 +15,8 @@
 }
 
 .mapCanvas {
-  /* Канвас не выходит за пределы колонки; высота сохраняет пропорции. */
-  max-width: 100%;
+  /* The width comes from the zoom; the height keeps the proportions. A map
+     wider than the column scrolls inside .mapViewport. */
   height: auto;
   image-rendering: optimizeSpeed; /* Older versions of FF */
   image-rendering: -moz-crisp-edges; /* FF 6.0+ */
@@ -83,8 +83,145 @@
   position: relative;
   display: block;
   width: max-content;
-  max-width: 100%;
   line-height: 0;
+}
+
+/* The scrolling box around the map. Zooming changes the size of the map
+   inside this box and nothing else on the page. */
+.mapViewport {
+  overflow: auto;
+  max-width: 100%;
+  max-height: 100vh;
+  border-radius: var(--radius-sm);
+}
+
+.mapViewportComparing {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Below 1:1 the map is smoothed instead of dropping pixels. */
+.mapCanvas.mapCanvasSmooth,
+.compareOverlay.mapCanvasSmooth {
+  image-rendering: auto;
+}
+
+/* The picture the map is compared with lies exactly over the map. */
+.compareOverlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  z-index: var(--z-canvas);
+  pointer-events: none;
+  image-rendering: optimizeSpeed;
+  image-rendering: -moz-crisp-edges;
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: -o-crisp-edges;
+  image-rendering: pixelated;
+  -ms-interpolation-mode: nearest-neighbor;
+}
+
+/* Zoomed out, an averaged copy of the map is shown over it. */
+.mapViewProxy {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  z-index: var(--z-canvas);
+  pointer-events: none;
+}
+
+/* A canvas that has another picture over it is made invisible, so it does
+   not show through the transparent parts of that picture. It still gets
+   the clicks. */
+.mapCanvas.mapCanvasCovered,
+.compareOverlay.mapCanvasCovered {
+  opacity: 0;
+}
+
+/* View bar: zoom, full screen, before/after, checkpoints. */
+.mapViewBar {
+  margin-top: 0;
+}
+
+.mapViewBar .pixelEditorRow {
+  gap: 0.35em 0.9em;
+}
+
+.mapViewScale {
+  min-width: 3.2em;
+  text-align: center;
+}
+
+.mapViewCompare {
+  display: inline-flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25em;
+}
+
+.mapViewCompare .pixelEditorToggle {
+  min-width: 0;
+}
+
+.mapViewCompare select {
+  max-width: 13em;
+  border: 1px solid var(--border-5);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-3);
+  color: var(--text-1);
+  padding: 0.15em 0.25em;
+  font-family: Lato, Open Sans, Arial, sans-serif;
+  font-size: var(--fs-xs);
+}
+
+.mapViewStatus {
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* Full screen: the preview covers the whole screen and the map gets all
+   the room that the bars leave. */
+.mapPreviewFullscreen {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0.5em 0.75em;
+  box-sizing: border-box;
+  overflow: hidden;
+  background-color: var(--surface-0);
+}
+
+.mapPreviewFullscreen > h2,
+.mapPreviewFullscreen > .pixelEditorClosed,
+.mapPreviewFullscreen > .mapResolutionAndZoom {
+  display: none;
+}
+
+.mapPreviewFullscreen > .mapViewport {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.mapPreviewFullscreen .mapCanvasWrap {
+  flex: none;
+  margin: auto;
 }
 
 .gridOverlay,

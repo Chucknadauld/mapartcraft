@@ -9,6 +9,16 @@ import Materials from "./materials";
 import StudioPanel from "./studioPanel";
 import { getStylePreset, STYLE_PRESETS, STYLE_PRESET_IDS } from "../../presets/stylePresets";
 import { OPTION_SCHEMA, PERSISTED_OPTION_KEYS } from "./optionSchema";
+import {
+  AUTO_ANALYSIS_SIZE,
+  AUTO_OPTION_KEYS,
+  analyseImage,
+  classifyImage,
+  countPaletteTones,
+  recommendSettings,
+  singleOptionChange,
+} from "./autoTune";
+import { detectPixelScale } from "./pixelPerfect";
 import { estimateMapSize, estimateRenderSeconds, getMaxMapSize, isBigMap } from "./canvasLimits";
 import { colourSetsPresentInImage, findDominantColours, suggestBlocksForColours } from "./autoPalette";
 import { clearSession, loadSession, loadSettings, downloadBlob, saveSession, saveSettings } from "../../studioStorage";
@@ -29,6 +39,7 @@ import MapModes from "./json/mapModes.json";
 import SupportedVersions from "./json/supportedVersions.json";
 import WhereSupportBlocksModes from "./json/whereSupportBlocksModes.json";
 
+import { clampViewScale } from "./mapView";
 import IMG_Upload from "../../images/upload.png";
 import "./mapartController.css";
 
@@ -99,10 +110,19 @@ class MapartController extends Component {
     preProcessingValue_backgroundColour: "#151515",
     preProcessingValue_gamma: 100,
     preProcessingValue_autoLevels: false,
+    optionValue_paletteFit_enabled: false,
+    optionValue_paletteFit_strength: 100,
+    optionValue_paletteFit_solid: 25,
+    optionValue_paletteFit_smooth: 25,
+    optionValue_paletteFit_detail: 25,
+    optionValue_dithering_background: 0,
     optionValue_extras_moreStaircasingOptions: false,
     optionValue_resizeMethod: "pixel",
     optionValue_pixelPerfect: true,
     optionValue_autoDetectPixelScale: true,
+    /* The picture shows a person or a drawn character: the Auto buttons
+       then look after skin. */
+    optionValue_autoPerson: true,
     optionValue_showPixelGrid: false,
     optionValue_previewScale: 2,
     optionValue_style: "clean",
@@ -146,6 +166,10 @@ class MapartController extends Component {
 
   constructor(props) {
     super(props);
+    /* The values every setting starts with, before a saved session is
+       loaded over them. The Reset buttons go back to these. */
+    this.defaultOptionValues = {};
+    for (const key of PERSISTED_OPTION_KEYS) this.defaultOptionValues[key] = this.state[key];
     // Пользователь уже согласился на большую карту — повторно не спрашиваем,
     // пока размер не вернётся в небольшие пределы.
     this.bigMapConfirmed = false;
@@ -209,6 +233,10 @@ class MapartController extends Component {
         }
       }
     }
+
+    /* Everything as the program starts, before the saved settings are
+       loaded over it. "Restore defaults" goes back to this. */
+    this.defaultSettings = this.getSettingsSnapshot();
 
     const savedSettings = loadSettings();
     if (savedSettings) {
@@ -781,6 +809,30 @@ class MapartController extends Component {
     this.setState({ preProcessingValue_autoLevels: !this.state.preProcessingValue_autoLevels });
   };
 
+  onOptionChange_paletteFit_enabled = () => {
+    this.setState({ optionValue_paletteFit_enabled: !this.state.optionValue_paletteFit_enabled });
+  };
+
+  onOptionChange_paletteFit_strength = (value) => {
+    this.setState({ optionValue_paletteFit_strength: Math.max(0, Math.min(100, value)) });
+  };
+
+  onOptionChange_paletteFit_solid = (value) => {
+    this.setState({ optionValue_paletteFit_solid: Math.max(0, Math.min(100, value)) });
+  };
+
+  onOptionChange_paletteFit_smooth = (value) => {
+    this.setState({ optionValue_paletteFit_smooth: Math.max(0, Math.min(100, value)) });
+  };
+
+  onOptionChange_paletteFit_detail = (value) => {
+    this.setState({ optionValue_paletteFit_detail: Math.max(0, Math.min(100, value)) });
+  };
+
+  onOptionChange_dithering_background = (value) => {
+    this.setState({ optionValue_dithering_background: Math.max(0, Math.min(100, value)) });
+  };
+
   onOptionChange_autoDetectPixelScale = () => {
     this.setState({ optionValue_autoDetectPixelScale: !this.state.optionValue_autoDetectPixelScale });
   };
@@ -790,8 +842,206 @@ class MapartController extends Component {
   };
 
   onOptionChange_previewScale = (value) => {
-    this.setState({ optionValue_previewScale: Math.max(1, Math.min(8, Math.round(value))) });
+    /* Below 1 the map is shown smaller than one screen pixel per block. */
+    this.setState({ optionValue_previewScale: clampViewScale(value) });
   };
+
+  /* ---------------------------------------------------------------------
+     Auto and Reset buttons next to the settings (see autoTune.js).
+     --------------------------------------------------------------------- */
+
+  /* Measurements of the picture, taken from a small copy of the part of it
+     that ends up on the map. Worked out once per picture and crop. */
+  getAutoAnalysis() {
+    const {
+      uploadedImage,
+      optionValue_mapSize_x,
+      optionValue_mapSize_y,
+      optionValue_cropImage,
+      optionValue_cropImage_zoom,
+      optionValue_cropImage_percent_x,
+      optionValue_cropImage_percent_y,
+    } = this.state;
+    if (!uploadedImage) return { stats: null, pixelArt: false };
+    const key = [
+      optionValue_mapSize_x,
+      optionValue_mapSize_y,
+      optionValue_cropImage,
+      optionValue_cropImage_zoom,
+      optionValue_cropImage_percent_x,
+      optionValue_cropImage_percent_y,
+    ].join("|");
+    if (this.autoAnalysisImage === uploadedImage && this.autoAnalysisKey === key) return this.autoAnalysisCache;
+    let stats = null;
+    let pixelArt = false;
+    try {
+      const rect = MapPreview.prototype.getSourceRect(
+        uploadedImage.width,
+        uploadedImage.height,
+        optionValue_mapSize_x,
+        optionValue_mapSize_y,
+        optionValue_cropImage,
+        optionValue_cropImage_zoom,
+        optionValue_cropImage_percent_x,
+        optionValue_cropImage_percent_y
+      );
+      const scale = Math.min(1, AUTO_ANALYSIS_SIZE / Math.max(rect.width, rect.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(rect.width * scale));
+      canvas.height = Math.max(1, Math.round(rect.height * scale));
+      const context = canvas.getContext("2d");
+      context.drawImage(uploadedImage, rect.x, rect.y, rect.width, rect.height, 0, 0, canvas.width, canvas.height);
+      stats = analyseImage(context.getImageData(0, 0, canvas.width, canvas.height));
+      /* Pixel art: drawn with big square pixels, or no bigger than the map
+         and made of a few colours. */
+      const fitsMap = uploadedImage.width <= 128 * optionValue_mapSize_x && uploadedImage.height <= 128 * optionValue_mapSize_y;
+      pixelArt = detectPixelScale(uploadedImage) > 1 || (fitsMap && !!stats && stats.dominantColours <= 48);
+    } catch (error) {
+      /* No canvas (or a picture that cannot be read): Auto falls back to
+         values for an ordinary photo. */
+      stats = null;
+    }
+    this.autoAnalysisImage = uploadedImage;
+    this.autoAnalysisKey = key;
+    this.autoAnalysisCache = { stats, pixelArt };
+    return this.autoAnalysisCache;
+  }
+
+  getAutoContext() {
+    const { selectedBlocks, optionValue_modeNBTOrMapdat, optionValue_staircasing, optionValue_autoPerson } = this.state;
+    const mode = Object.values(MapModes).find((entry) => entry.uniqueId === optionValue_modeNBTOrMapdat);
+    const staircasingOff = !!mode && !!mode.staircaseModes.OFF && mode.staircaseModes.OFF.uniqueId === optionValue_staircasing;
+    const analysis = this.getAutoAnalysis();
+    return {
+      analysis,
+      tones: countPaletteTones(selectedBlocks, staircasingOff),
+      person: !!optionValue_autoPerson,
+    };
+  }
+
+  /* What Auto would set for every setting, for this picture and palette. */
+  getAutoRecommendations() {
+    const { analysis, tones, person } = this.getAutoContext();
+    const cache = this.autoRecommendationCache;
+    if (cache && cache.analysis === analysis && cache.tones === tones && cache.person === person) return cache;
+    const context = { tones, person, pixelArt: analysis.pixelArt };
+    this.autoRecommendationCache = {
+      analysis,
+      tones,
+      person,
+      kind: classifyImage(analysis.stats, context),
+      values: recommendSettings(analysis.stats, context),
+    };
+    return this.autoRecommendationCache;
+  }
+
+  /* Sets several settings at once, with the same side effects their own
+     controls have. */
+  applyOptionValues = (values) => {
+    const change = { ...values };
+    if (Object.keys(change).length === 0) return;
+    if (change.optionValue_resizeMethod !== undefined) {
+      change.optionValue_pixelPerfect = change.optionValue_resizeMethod === "pixel";
+    }
+    /* A dithering method chosen by hand is no longer the method of a style
+       preset — the same as when it is picked from the list. */
+    if (change.optionValue_dithering !== undefined && change.optionValue_style === undefined) {
+      Object.assign(change, this.customStyleState());
+    }
+    this.setState(change);
+  };
+
+  autoAdjustOption = (key) => {
+    this.applyOptionValues(singleOptionChange(key, this.getAutoRecommendations().values, this.state, true));
+  };
+
+  resetOption = (key) => {
+    this.applyOptionValues(singleOptionChange(key, this.defaultOptionValues, this.state, false));
+  };
+
+  autoAdjustAll = () => {
+    this.applyOptionValues(this.getAutoRecommendations().values);
+  };
+
+  /* Puts back the default of every setting that Auto changes. The style
+     goes back with them, because dithering and colour are part of it. */
+  resetAutoOptions = () => {
+    const values = {};
+    for (const key of AUTO_OPTION_KEYS) values[key] = this.defaultOptionValues[key];
+    for (const key of ["optionValue_style", "stylePreset", "optionValue_paletteStrategy", "optionValue_maxTones"]) {
+      values[key] = this.defaultOptionValues[key];
+    }
+    this.applyOptionValues(values);
+  };
+
+  /* ---------------------------------------------------------------------
+     Checkpoints and defaults: going back to an earlier state of the map.
+     --------------------------------------------------------------------- */
+
+  setMapPreview = (mapPreview) => {
+    this.mapPreview = mapPreview;
+  };
+
+  /* Everything that makes the map look the way it does now, apart from
+     the picture itself: settings, blocks and pixel edits. A checkpoint
+     keeps this next to its picture. */
+  getCheckpointState = () => ({
+    settings: this.getSettingsSnapshot(),
+    pixelEdits: this.state.pixelEdits,
+  });
+
+  restoreCheckpointState = (saved) => {
+    if (!saved || !saved.settings) return;
+    const patch = this.getStateFromSettings(saved.settings);
+    /* The zoom is how the map is looked at, not a setting of the map. */
+    delete patch.optionValue_previewScale;
+    patch.pixelEdits = saved.pixelEdits || {};
+    this.setState(patch);
+  };
+
+  /* Every setting back to the value the program starts with: all tabs,
+     the map size and the choice of blocks. The picture stays. */
+  restoreDefaults = () => {
+    const { getLocaleString } = this.props;
+    if (!window.confirm(getLocaleString("AUTO/DEFAULTS-CONFIRM"))) return;
+    /* The way back: the map as it is now is kept as a checkpoint. */
+    if (this.mapPreview && this.mapPreview.addCheckpoint) this.mapPreview.addCheckpoint();
+    const patch = this.getStateFromSettings(this.defaultSettings);
+    delete patch.optionValue_previewScale;
+    /* Pixel edits are tied to the size of the map. */
+    if (
+      patch.optionValue_mapSize_x !== this.state.optionValue_mapSize_x ||
+      patch.optionValue_mapSize_y !== this.state.optionValue_mapSize_y
+    ) {
+      patch.pixelEdits = {};
+    }
+    this.setState(patch);
+  };
+
+  onOptionChange_autoPerson = () => {
+    this.setState({ optionValue_autoPerson: !this.state.optionValue_autoPerson });
+  };
+
+  getAutoPanel() {
+    const recommendations = this.getAutoRecommendations();
+    if (this.autoPanelSource === recommendations && this.autoPanelPerson === this.state.optionValue_autoPerson) return this.autoPanelCache;
+    this.autoPanelSource = recommendations;
+    this.autoPanelPerson = this.state.optionValue_autoPerson;
+    this.autoPanelCache = {
+      recommended: recommendations.values,
+      defaults: this.defaultOptionValues,
+      kind: recommendations.kind,
+      tones: recommendations.tones,
+      person: recommendations.person,
+      onAuto: this.autoAdjustOption,
+      onReset: this.resetOption,
+      onAutoAll: this.autoAdjustAll,
+      onResetAll: this.resetAutoOptions,
+      onRestoreDefaults: this.restoreDefaults,
+      onTogglePerson: this.onOptionChange_autoPerson,
+    };
+    return this.autoPanelCache;
+  }
 
   onPixelScaleDetected = (scale) => {
     if (scale !== this.state.detectedPixelScale) this.setState({ detectedPixelScale: scale });
@@ -1789,6 +2039,12 @@ class MapartController extends Component {
       preProcessingValue_backgroundColour,
       preProcessingValue_gamma,
       preProcessingValue_autoLevels,
+      optionValue_paletteFit_enabled,
+      optionValue_paletteFit_strength,
+      optionValue_paletteFit_solid,
+      optionValue_paletteFit_smooth,
+      optionValue_paletteFit_detail,
+      optionValue_dithering_background,
       optionValue_resizeMethod,
       optionValue_pixelPerfect,
       optionValue_autoDetectPixelScale,
@@ -1820,6 +2076,7 @@ class MapartController extends Component {
           onApplyStyle={this.applyStylePreset}
           optionValue_resizeMethod={optionValue_resizeMethod}
           onOptionChange_resizeMethod={this.onOptionChange_resizeMethod}
+          auto={this.getAutoPanel()}
           optionValue_pixelPerfect={optionValue_pixelPerfect}
           onOptionChange_pixelPerfect={this.onOptionChange_pixelPerfect}
           optionValue_autoDetectPixelScale={optionValue_autoDetectPixelScale}
@@ -1882,6 +2139,9 @@ class MapartController extends Component {
         </div>
         <div className="previewColumn">
           <MapPreview
+            ref={this.setMapPreview}
+            getCheckpointState={this.getCheckpointState}
+            onRestoreCheckpoint={this.restoreCheckpointState}
             getLocaleString={getLocaleString}
             quantisationAccuracy={this.state.quantisationAccuracy}
             coloursJSON={coloursJSON}
@@ -1929,6 +2189,12 @@ class MapartController extends Component {
             preProcessingValue_backgroundColour={preProcessingValue_backgroundColour}
             preProcessingValue_gamma={preProcessingValue_gamma}
             preProcessingValue_autoLevels={preProcessingValue_autoLevels}
+            optionValue_paletteFit_enabled={optionValue_paletteFit_enabled}
+            optionValue_paletteFit_strength={optionValue_paletteFit_strength}
+            optionValue_paletteFit_solid={optionValue_paletteFit_solid}
+            optionValue_paletteFit_smooth={optionValue_paletteFit_smooth}
+            optionValue_paletteFit_detail={optionValue_paletteFit_detail}
+            optionValue_dithering_background={optionValue_dithering_background}
             optionValue_resizeMethod={optionValue_resizeMethod}
             optionValue_pixelPerfect={optionValue_pixelPerfect}
             optionValue_autoDetectPixelScale={optionValue_autoDetectPixelScale}
@@ -1954,6 +2220,7 @@ class MapartController extends Component {
               context={{
                 coloursJSON,
                 onApplyCleanupPreset: this.applyCleanupPreset,
+                auto: this.getAutoPanel(),
               }}
             />
         </div>

@@ -15,7 +15,17 @@ import WhereSupportBlocksModes from "./json/whereSupportBlocksModes.json";
 import IMG_GridOverlay from "../../images/gridOverlay.png";
 
 import { detectPixelScale } from "./pixelPerfect";
-import { drawCompareAfter, drawCompareBefore } from "./compareView";
+import { drawCompareBefore, drawCompareCheckpoint, drawDownscaled } from "./compareView";
+import {
+  CHECKPOINT_LIMITS,
+  addCheckpoint,
+  checkpointBytes,
+  clampViewScale,
+  fitViewScale,
+  formatViewScale,
+  stepViewScale,
+  wheelViewScale,
+} from "./mapView";
 import PaletteAccuracy from "./paletteAccuracy";
 import { attachWheel, wheelValue } from "./wheelValue";
 
@@ -123,6 +133,13 @@ const DISPLAY_PROPS = [
   "preProcessingValue_backgroundColour",
   "preProcessingValue_gamma",
   "preProcessingValue_autoLevels",
+  // The palette fit runs in the worker, so it only changes the dithered map.
+  "optionValue_paletteFit_enabled",
+  "optionValue_paletteFit_strength",
+  "optionValue_paletteFit_solid",
+  "optionValue_paletteFit_smooth",
+  "optionValue_paletteFit_detail",
+  "optionValue_dithering_background",
   "optionValue_resizeMethod",
   "optionValue_pixelPerfect",
   "optionValue_autoDetectPixelScale",
@@ -154,6 +171,11 @@ const SLOW_PROPS = [
   "preProcessingValue_contrast",
   "preProcessingValue_saturation",
   "preProcessingValue_gamma",
+  "optionValue_paletteFit_strength",
+  "optionValue_paletteFit_solid",
+  "optionValue_paletteFit_smooth",
+  "optionValue_paletteFit_detail",
+  "optionValue_dithering_background",
 ];
 
 // Everything that is not a slider has to be answered immediately.
@@ -180,8 +202,20 @@ class MapPreview extends Component {
     editorSelection: null,
     editorClipboardInfo: null,
     editorStatus: "",
-    /* Показывается ли картинка до очистки (кнопка «было/стало»). */
+    /* Whether the Before/after button is on: the picture chosen in
+       compareTarget is shown over the map instead of the current result. */
     compareBefore: false,
+    /* "original" (the picture before conversion) or the id of a checkpoint. */
+    compareTarget: "original",
+    /* Remembered pictures of the map, oldest first. */
+    checkpoints: [],
+    viewStatus: "",
+    /* The map is zoomed so that the whole of it is visible. Any manual zoom
+       turns this off. */
+    viewFit: true,
+    fitScale: 1,
+    viewportMaxHeight: null,
+    fullscreen: false,
   };
 
   mapCanvasWorker = new WorkerBuilder(MapCanvasWorker);
@@ -195,6 +229,17 @@ class MapPreview extends Component {
     this.canvasRef_display = createRef(); // display canvas that displays to the user, may be pixels, may be image
     this.canvasRef_editor = createRef(); // transient overlay for immediate brush feedback
     this.canvasRef_selection = createRef(); // rectangular selection outline
+    this.canvasRef_compare = createRef(); // "before" picture shown over the map while comparing
+    this.canvasRef_proxy = createRef(); // averaged copy of the map for a zoomed-out view
+    this.proxyKey = "";
+    this.sectionRef = createRef(); // the whole preview; this is what goes full screen
+    this.viewportRef = createRef(); // scrolling box around the map
+    this.checkpointCounter = 0;
+    this.comparePressedAt = null;
+    this.comparePressedWhileOn = false;
+    this.pan = null;
+    this.suppressCanvasClick = false;
+    this.viewBeforeFullscreen = null;
     this.coordsRef = createRef();
     this.fileInputRef = createRef();
     this.editorUndo = [];
@@ -274,12 +319,25 @@ class MapPreview extends Component {
 
   componentDidMount() {
     window.addEventListener("keydown", this.handleEditorKeyDown, true);
+    window.addEventListener("keydown", this.handleViewKeyDown);
+    window.addEventListener("resize", this.measureFit);
+    document.addEventListener("fullscreenchange", this.handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", this.handleFullscreenChange);
     const canvas = this.canvasRef_display.current;
     if (canvas) {
-      canvas.addEventListener("wheel", this.handleEditorWheel, { passive: false });
       canvas.addEventListener("pointermove", this.handleEditorCoordinateMove);
       canvas.addEventListener("pointerleave", this.handleEditorCoordinateLeave);
     }
+    /* The wheel listener is attached by hand: React subscribes to wheel as
+       a passive event, and preventDefault would not stop the browser from
+       zooming the whole page. */
+    const viewport = this.viewportRef.current;
+    if (viewport) viewport.addEventListener("wheel", this.handleViewWheel, { passive: false });
+    if (typeof ResizeObserver !== "undefined" && this.sectionRef.current) {
+      this.resizeObserver = new ResizeObserver(this.measureFit);
+      this.resizeObserver.observe(this.sectionRef.current);
+    }
+    this.measureFit();
   }
 
   componentDidUpdate(prevProps, prevState) {
@@ -291,6 +349,21 @@ class MapPreview extends Component {
       this.resetEditorHistory();
       /* Новый размер — новая попытка: сообщение об ошибке можно показать снова. */
       this.canvasTooLargeReported = false;
+      this.measureFit();
+    }
+    if (prevProps.uploadedImage !== this.props.uploadedImage && (this.state.checkpoints.length || this.state.compareBefore)) {
+      /* Checkpoints of another picture have nothing to be compared with. */
+      this.setState({ checkpoints: [], compareTarget: "original", compareBefore: false, viewStatus: "" });
+    }
+    if (prevState.editorEnabled !== this.state.editorEnabled || prevState.fullscreen !== this.state.fullscreen) {
+      this.measureFit();
+    }
+    /* The zoomed-out copy is redrawn when its size or what it shows changes. */
+    const proxy = this.canvasRef_proxy.current;
+    const proxyKey = proxy ? `${proxy.width}x${proxy.height}|${this.state.compareBefore}|${this.state.compareTarget}` : "";
+    if (proxyKey !== this.proxyKey) {
+      this.proxyKey = proxyKey;
+      this.drawViewProxy();
     }
     if (prevProps.pixelEdits !== this.props.pixelEdits) {
       this.editorMap = { ...(this.props.pixelEdits || {}) };
@@ -405,25 +478,217 @@ class MapPreview extends Component {
     if (this.coordsRef.current) this.coordsRef.current.textContent = "X: – Y: –";
   };
 
-  handleEditorWheel = (event) => {
-    if (!this.state.editorEnabled || !(event.ctrlKey || event.metaKey)) return;
-    event.preventDefault();
-    const canvas = this.canvasRef_display.current;
-    if (!canvas) return;
-    const oldScale = Math.max(1, Math.round(this.props.optionValue_previewScale || 2));
-    const nextScale = Math.max(1, Math.min(8, oldScale + (event.deltaY < 0 ? 1 : -1)));
-    if (nextScale === oldScale || !this.props.onOptionChange_previewScale) return;
-    const rect = canvas.getBoundingClientRect();
-    const localX = event.clientX - rect.left;
-    const localY = event.clientY - rect.top;
-    const ratio = nextScale / oldScale;
-    this.props.onOptionChange_previewScale(nextScale);
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const newRect = canvas.getBoundingClientRect();
-        window.scrollBy(newRect.left + localX * ratio - event.clientX, newRect.top + localY * ratio - event.clientY);
-      });
+  /* ---------------------------------------------------------------------
+     Zoom of the map. Only the map changes size; the rest of the page does
+     not, unlike with the zoom of the browser.
+     --------------------------------------------------------------------- */
+  getViewScale = () => {
+    if (this.state.viewFit) return this.state.fitScale;
+    return clampViewScale(this.props.optionValue_previewScale || 1);
+  };
+
+  /* Zoomed out, several blocks of the map share one pixel of the screen.
+     Then a separate, properly averaged copy of the map is shown: see
+     drawDownscaled. It is not needed while every block gets at least one
+     pixel of the screen. */
+  needsViewProxy = (viewScale) => !!this.props.uploadedImage && viewScale * (window.devicePixelRatio || 1) < 1;
+
+  drawViewProxy = () => {
+    const proxy = this.canvasRef_proxy.current;
+    if (!proxy) return false;
+    const compare = this.state.compareBefore ? this.canvasRef_compare.current : null;
+    const source = compare || this.canvasRef_display.current;
+    return drawDownscaled(proxy.getContext("2d"), source, proxy.width, proxy.height, (width, height) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      return canvas;
     });
+  };
+
+  /* Works out the scale at which the whole map is visible. In the normal
+     layout that is the space between the top of the map and the export bar
+     at the bottom of the window; in full screen it is the whole map area. */
+  measureFit = () => {
+    const viewport = this.viewportRef.current;
+    if (!viewport) return;
+    const mapWidth = 128 * (this.props.optionValue_mapSize_x || 1);
+    const mapHeight = 128 * (this.props.optionValue_mapSize_y || 1);
+    let availableWidth = viewport.clientWidth;
+    let availableHeight = viewport.clientHeight;
+    let viewportMaxHeight = null;
+    if (!this.state.fullscreen) {
+      const windowHeight = window.innerHeight || 600;
+      const exportBar = document.querySelector(".exportBar");
+      const exportBarHeight =
+        exportBar && window.getComputedStyle(exportBar).position === "sticky" ? exportBar.offsetHeight : 0;
+      /* Room between the top of the map and the export bar, less the two
+         lines under the map (resolution and progress). */
+      const pageTop = viewport.getBoundingClientRect().top + (window.scrollY || 0);
+      const belowTop = windowHeight - pageTop - exportBarHeight - 64;
+      /* If the preview starts far down the page (a phone, one column),
+         there is too little room below it and the window height is used:
+         scrolled to the top of the window the map is visible as a whole. */
+      availableHeight = belowTop >= 240 ? belowTop : Math.max(160, windowHeight - exportBarHeight - 16);
+      /* The map area itself is never taller than that, so a zoomed-in map
+         scrolls inside it and the page stays where it is. */
+      viewportMaxHeight = availableHeight;
+      const parent = viewport.parentElement;
+      availableWidth = parent ? parent.clientWidth - 8 : availableWidth;
+    }
+    const fitScale = fitViewScale(mapWidth, mapHeight, availableWidth - 2, availableHeight - 2);
+    if (fitScale !== this.state.fitScale || viewportMaxHeight !== this.state.viewportMaxHeight) {
+      this.setState({ fitScale, viewportMaxHeight });
+    }
+  };
+
+  /* Sets a scale by hand. The point of the map under `anchor` (the pointer;
+     the middle of the visible area when not given) stays where it was. */
+  setViewScale = (scale, anchor) => {
+    const { onOptionChange_previewScale } = this.props;
+    if (!onOptionChange_previewScale) return;
+    const next = clampViewScale(scale);
+    const viewport = this.viewportRef.current;
+    const canvas = this.canvasRef_display.current;
+    let kept = null;
+    if (viewport && canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const box = viewport.getBoundingClientRect();
+      const x = anchor ? anchor.x : box.left + viewport.clientWidth / 2;
+      const y = anchor ? anchor.y : box.top + viewport.clientHeight / 2;
+      if (rect.width && rect.height) kept = { x, y, shareX: (x - rect.left) / rect.width, shareY: (y - rect.top) / rect.height };
+    }
+    onOptionChange_previewScale(next);
+    this.setState({ viewFit: false }, () => {
+      if (!kept) return;
+      const rect = canvas.getBoundingClientRect();
+      viewport.scrollLeft += rect.left + kept.shareX * rect.width - kept.x;
+      viewport.scrollTop += rect.top + kept.shareY * rect.height - kept.y;
+    });
+  };
+
+  handleViewWheel = (event) => {
+    if (!(event.ctrlKey || event.metaKey)) return; // a plain wheel scrolls
+    event.preventDefault();
+    const current = this.getViewScale();
+    const next = wheelViewScale(current, event.deltaY);
+    if (next !== current) this.setViewScale(next, { x: event.clientX, y: event.clientY });
+  };
+
+  /* With the pixel editor off the map can be dragged with the mouse when
+     it does not fit into its area. A click without a drag still opens the
+     file dialog. */
+  onViewPointerDown = (event) => {
+    if (this.state.editorEnabled || event.button !== 0 || event.pointerType !== "mouse") return;
+    const viewport = this.viewportRef.current;
+    if (!viewport) return;
+    if (viewport.scrollWidth <= viewport.clientWidth && viewport.scrollHeight <= viewport.clientHeight) return;
+    this.pan = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      left: viewport.scrollLeft,
+      top: viewport.scrollTop,
+      moved: false,
+    };
+  };
+
+  onViewPointerMove = (event) => {
+    const pan = this.pan;
+    const viewport = this.viewportRef.current;
+    if (!pan || !viewport || pan.pointerId !== event.pointerId) return;
+    const dx = event.clientX - pan.x;
+    const dy = event.clientY - pan.y;
+    if (!pan.moved) {
+      if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+      pan.moved = true;
+      if (viewport.setPointerCapture) {
+        try {
+          viewport.setPointerCapture(event.pointerId);
+        } catch (error) {
+          /* the pointer is already gone */
+        }
+      }
+    }
+    viewport.scrollLeft = pan.left - dx;
+    viewport.scrollTop = pan.top - dy;
+  };
+
+  onViewPointerEnd = (event) => {
+    const pan = this.pan;
+    if (!pan || pan.pointerId !== event.pointerId) return;
+    this.pan = null;
+    if (!pan.moved) return;
+    /* The click that follows the drag must not open the file dialog. */
+    this.suppressCanvasClick = true;
+    window.setTimeout(() => {
+      this.suppressCanvasClick = false;
+    }, 0);
+  };
+
+  /* ---------------------------------------------------------------------
+     Full screen: the preview takes the whole screen. If the browser does
+     not allow real full screen, the preview still covers the whole window.
+     --------------------------------------------------------------------- */
+  getFullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+
+  enterFullscreen = () => {
+    const section = this.sectionRef.current;
+    if (!section || this.state.fullscreen) return;
+    this.viewBeforeFullscreen = { viewFit: this.state.viewFit };
+    const request = section.requestFullscreen || section.webkitRequestFullscreen;
+    if (request) {
+      try {
+        const result = request.call(section);
+        if (result && result.catch) result.catch(() => {});
+      } catch (error) {
+        /* not allowed: the preview fills the window instead */
+      }
+    }
+    this.setState({ fullscreen: true, viewFit: true }, this.measureFit);
+  };
+
+  exitFullscreen = () => {
+    if (!this.state.fullscreen) return;
+    if (this.getFullscreenElement() === this.sectionRef.current) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) {
+        try {
+          const result = exit.call(document);
+          if (result && result.catch) result.catch(() => {});
+        } catch (error) {
+          /* already left */
+        }
+      }
+    }
+    this.wasNativeFullscreen = false;
+    const before = this.viewBeforeFullscreen || { viewFit: true };
+    this.viewBeforeFullscreen = null;
+    this.setState({ fullscreen: false, viewFit: before.viewFit }, this.measureFit);
+  };
+
+  toggleFullscreen = () => {
+    if (this.state.fullscreen) this.exitFullscreen();
+    else this.enterFullscreen();
+  };
+
+  handleFullscreenChange = () => {
+    const isOurs = this.getFullscreenElement() === this.sectionRef.current;
+    if (isOurs) {
+      this.wasNativeFullscreen = true;
+    } else if (this.wasNativeFullscreen && this.state.fullscreen) {
+      /* Left with Esc or with the button of the browser. */
+      this.exitFullscreen();
+      return;
+    }
+    this.measureFit();
+  };
+
+  handleViewKeyDown = (event) => {
+    if (event.key !== "Escape" || !this.state.fullscreen) return;
+    /* Real full screen is closed by the browser itself. */
+    if (this.getFullscreenElement() === this.sectionRef.current) return;
+    this.exitFullscreen();
   };
 
   setEditorSelection = (editorSelection) => {
@@ -1424,6 +1689,12 @@ class MapPreview extends Component {
       optionValue_paletteStrategy,
       optionValue_maxTones,
       optionValue_dithering_rotation,
+      optionValue_paletteFit_enabled,
+      optionValue_paletteFit_strength,
+      optionValue_paletteFit_solid,
+      optionValue_paletteFit_smooth,
+      optionValue_paletteFit_detail,
+      optionValue_dithering_background,
       pixelEdits,
       onMapPreviewWorker_begin,
     } = this.props;
@@ -1512,6 +1783,12 @@ class MapPreview extends Component {
           optionValue_paletteStrategy: optionValue_paletteStrategy,
           optionValue_maxTones: optionValue_maxTones,
           optionValue_dithering_rotation: optionValue_dithering_rotation,
+          optionValue_paletteFit_enabled: optionValue_paletteFit_enabled,
+          optionValue_paletteFit_strength: optionValue_paletteFit_strength,
+          optionValue_paletteFit_solid: optionValue_paletteFit_solid,
+          optionValue_paletteFit_smooth: optionValue_paletteFit_smooth,
+          optionValue_paletteFit_detail: optionValue_paletteFit_detail,
+          optionValue_dithering_background: optionValue_dithering_background,
           pixelEdits: pixelEdits || {},
         },
         requestId: requestId,
@@ -1560,10 +1837,13 @@ class MapPreview extends Component {
     const ctx_display = canvasRef_display.current.getContext("2d");
     ctx_display.imageSmoothingEnabled = false;
     ctx_display.putImageData(imageData, 0, 0);
-    /* Пиксели последнего рендера запоминаются: по отпусканию кнопки
-       «было/стало» к ним возвращаются, без нового рендера. */
+    /* The pixels of the last render are remembered: checkpoints are made
+       from them. */
     this.lastRenderedImageData = imageData;
-    if (this.state.compareBefore) this.drawCompareBefore();
+    /* A new result is what the user wants to see: the comparison turns
+       itself off instead of hiding it. */
+    if (this.state.compareBefore) this.setState({ compareBefore: false });
+    this.drawViewProxy();
     this.clearEditorOverlay();
     if (this.state.editorEnabled) this.refreshEditorColours(pixels.data);
     this.setState({ workerProgress: 1 });
@@ -1580,36 +1860,131 @@ class MapPreview extends Component {
   };
 
   /* ---------------------------------------------------------------------
-     Сравнение «было/стало» (этап 4, пункт 4.2).
+     Before/after and checkpoints.
 
-     «До» — картинка после масштабирования и предобработки, но до
-     фильтров очистки. Она уже лежит в скрытом холсте источника, поэтому
-     показывается мгновенно: второй рендер не нужен.
-     «После» — пиксели последнего рендера.
+     The Before/after button shows another picture over the map: either the
+     original (the picture after scaling and preprocessing, before it is
+     converted to blocks — it already lies in the hidden source canvas) or
+     a checkpoint, a picture of the map remembered earlier.
+
+     The picture is drawn on a canvas of its own that lies over the map.
+     The canvas of the map itself always keeps the current result, so the
+     pixel editor and the export never read the wrong pixels.
      --------------------------------------------------------------------- */
-  drawCompareBefore = () => {
-    const display = this.canvasRef_display.current;
-    const source = this.canvasRef_source.current;
-    if (!display || !source) return false;
-    return drawCompareBefore(display.getContext("2d"), source, display.width, display.height);
+  getCheckpoint = (id) => this.state.checkpoints.find((checkpoint) => checkpoint.id === id) || null;
+
+  getCheckpointLabel = (checkpoint) =>
+    `${this.t("MAP-PREVIEW/CHECKPOINT", "Checkpoint")} ${checkpoint.number} · ${checkpoint.time}`;
+
+  getCompareTargetLabel = () => {
+    const checkpoint = this.getCheckpoint(this.state.compareTarget);
+    return checkpoint ? this.getCheckpointLabel(checkpoint) : this.t("MAP-PREVIEW/COMPARE-ORIGINAL", "Original image");
   };
 
-  drawCompareAfter = () => {
-    const display = this.canvasRef_display.current;
-    if (!display || !this.lastRenderedImageData) return false;
-    return drawCompareAfter(display.getContext("2d"), this.lastRenderedImageData);
+  drawCompareOverlay = () => {
+    const overlay = this.canvasRef_compare.current;
+    if (!overlay || !this.state.compareBefore) return false;
+    const context = overlay.getContext("2d");
+    const checkpoint = this.getCheckpoint(this.state.compareTarget);
+    const drawn = checkpoint
+      ? drawCompareCheckpoint(context, checkpoint.imageData, overlay.width, overlay.height, (width, height) => {
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          return canvas;
+        })
+      : drawCompareBefore(context, this.canvasRef_source.current, overlay.width, overlay.height);
+    /* The zoomed-out copy is made from this picture. */
+    this.drawViewProxy();
+    return drawn;
   };
 
-  onCompareBeforeStart = () => {
-    if (this.state.compareBefore) return;
-    if (this.drawCompareBefore()) this.setState({ compareBefore: true });
+  setCompare = (compareBefore) => {
+    if (compareBefore === this.state.compareBefore) return;
+    if (compareBefore && !this.props.uploadedImage) return;
+    this.setState({ compareBefore, viewStatus: "" }, this.drawCompareOverlay);
   };
 
-  onCompareAfterEnd = () => {
-    if (!this.state.compareBefore) return;
-    this.drawCompareAfter();
-    this.setState({ compareBefore: false });
+  /* A click switches the comparison on or off. Pressing and holding shows
+     the other picture only while the button is held. */
+  onComparePointerDown = (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    this.comparePressedAt = Date.now();
+    this.comparePressedWhileOn = this.state.compareBefore;
+    if (!this.comparePressedWhileOn) this.setCompare(true);
   };
+
+  onComparePointerEnd = () => {
+    if (this.comparePressedAt === null) return;
+    const held = Date.now() - this.comparePressedAt;
+    this.comparePressedAt = null;
+    if (this.comparePressedWhileOn || held > 350) this.setCompare(false);
+  };
+
+  onCompareClick = (event) => {
+    /* Space or Enter: the pointer handlers above did not run. */
+    if (event.detail === 0) this.setCompare(!this.state.compareBefore);
+  };
+
+  onCompareTargetChange = (event) => {
+    this.setState({ compareTarget: event.target.value, compareBefore: !!this.props.uploadedImage, viewStatus: "" }, this.drawCompareOverlay);
+  };
+
+  addCheckpoint = () => {
+    const rendered = this.lastRenderedImageData;
+    if (!rendered) return;
+    const bytes = checkpointBytes(rendered.width, rendered.height);
+    if (bytes > CHECKPOINT_LIMITS.maxBytes) {
+      this.setState({ viewStatus: this.t("MAP-PREVIEW/CHECKPOINT-TOO-LARGE", "This map is too large to keep a checkpoint.") });
+      return;
+    }
+    const number = this.checkpointCounter + 1;
+    this.checkpointCounter = number;
+    const now = new Date();
+    const entry = {
+      id: `checkpoint-${number}`,
+      number,
+      time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`,
+      bytes,
+      imageData: new ImageData(new Uint8ClampedArray(rendered.data), rendered.width, rendered.height),
+      /* The settings, blocks and pixel edits that made this picture:
+         "Restore" puts them back. */
+      state: this.props.getCheckpointState ? this.props.getCheckpointState() : null,
+    };
+    const { list, dropped } = addCheckpoint(this.state.checkpoints, entry);
+    const saved = this.t("MAP-PREVIEW/CHECKPOINT-SAVED", "Checkpoint {n} saved.").replace("{n}", String(number));
+    this.setState({
+      checkpoints: list,
+      compareTarget: entry.id,
+      compareBefore: false,
+      viewStatus: dropped.length ? `${saved} ${this.t("MAP-PREVIEW/CHECKPOINT-DROPPED", "The oldest one was removed to save memory.")}` : saved,
+    });
+  };
+
+  /* Goes back to the chosen checkpoint: its settings, blocks and pixel
+     edits are put back and the map is made again from them. */
+  restoreCheckpoint = () => {
+    const checkpoint = this.getCheckpoint(this.state.compareTarget);
+    if (!checkpoint || !checkpoint.state || !this.props.onRestoreCheckpoint) return;
+    this.props.onRestoreCheckpoint(checkpoint.state);
+    this.setState({
+      compareBefore: false,
+      viewStatus: this.t("MAP-PREVIEW/CHECKPOINT-RESTORED", "Settings of checkpoint {n} restored.").replace("{n}", String(checkpoint.number)),
+    });
+  };
+
+  removeCheckpoint = () => {
+    const { compareTarget, checkpoints } = this.state;
+    if (compareTarget === "original") return;
+    const list = checkpoints.filter((checkpoint) => checkpoint.id !== compareTarget);
+    this.setState({
+      checkpoints: list,
+      compareTarget: list.length ? list[list.length - 1].id : "original",
+      compareBefore: false,
+      viewStatus: "",
+    });
+  };
+
   resetEditorHistory = () => {
     this.editorUndo = [];
     this.editorRedo = [];
@@ -1947,6 +2322,8 @@ class MapPreview extends Component {
 
   onEditorPointerDown = (event) => {
     if (!this.state.editorEnabled) return;
+    /* Edits are made on the current map, not on the picture it is compared with. */
+    if (this.state.compareBefore) this.setCompare(false);
     const point = this.getCanvasPixel(event);
     if (!point) return;
 
@@ -2219,28 +2596,28 @@ class MapPreview extends Component {
   };
 
   increasePreviewScale = () => {
-    const { optionValue_previewScale, onOptionChange_previewScale } = this.props;
-    if (onOptionChange_previewScale) onOptionChange_previewScale(optionValue_previewScale + 1);
+    this.setViewScale(stepViewScale(this.getViewScale(), 1));
   };
 
   decreasePreviewScale = () => {
-    const { optionValue_previewScale, onOptionChange_previewScale } = this.props;
-    if (onOptionChange_previewScale) onOptionChange_previewScale(optionValue_previewScale - 1);
+    this.setViewScale(stepViewScale(this.getViewScale(), -1));
   };
 
   setPreviewScaleOne = () => {
-    const { onOptionChange_previewScale } = this.props;
-    if (onOptionChange_previewScale) onOptionChange_previewScale(1);
+    this.setViewScale(1);
   };
 
+  /* Shows the whole map and keeps it that way when the window or the size
+     of the map changes. */
   fitPreviewScale = () => {
-    const { onOptionChange_previewScale, optionValue_mapSize_x } = this.props;
-    const canvas = this.canvasRef_display.current;
-    const container = canvas ? canvas.closest(".mapPreviewDiv") : null;
-    if (!onOptionChange_previewScale) return;
-    const available = (container && container.clientWidth) || window.innerWidth || 320;
-    const scale = Math.max(1, Math.min(8, Math.floor((available - 12) / (128 * (optionValue_mapSize_x || 1)))));
-    onOptionChange_previewScale(scale);
+    const viewport = this.viewportRef.current;
+    this.setState({ viewFit: true }, () => {
+      this.measureFit();
+      if (viewport) {
+        viewport.scrollLeft = 0;
+        viewport.scrollTop = 0;
+      }
+    });
   };
 
   /* Колесо мыши над ползунком допуска меняет значение. Ползунок появляется
@@ -2261,13 +2638,19 @@ class MapPreview extends Component {
 
   componentWillUnmount() {
     window.removeEventListener("keydown", this.handleEditorKeyDown, true);
+    window.removeEventListener("keydown", this.handleViewKeyDown);
+    window.removeEventListener("resize", this.measureFit);
+    document.removeEventListener("fullscreenchange", this.handleFullscreenChange);
+    document.removeEventListener("webkitfullscreenchange", this.handleFullscreenChange);
+    if (this.resizeObserver) this.resizeObserver.disconnect();
+    const viewport = this.viewportRef.current;
+    if (viewport) viewport.removeEventListener("wheel", this.handleViewWheel);
     if (this.refreshTimer) {
       window.clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
     }
     const canvas = this.canvasRef_display.current;
     if (canvas) {
-      canvas.removeEventListener("wheel", this.handleEditorWheel);
       canvas.removeEventListener("pointermove", this.handleEditorCoordinateMove);
       canvas.removeEventListener("pointerleave", this.handleEditorCoordinateLeave);
     }
@@ -2283,7 +2666,6 @@ class MapPreview extends Component {
       optionValue_cropImage,
       optionValue_showGridOverlay,
       optionValue_showPixelGrid,
-      optionValue_previewScale,
       optionValue_resizeMethod,
       onFileDialogEvent,
       uploadedImage,
@@ -2303,6 +2685,12 @@ class MapPreview extends Component {
       editorClipboardInfo,
       editorStatus,
       compareBefore,
+      compareTarget,
+      checkpoints,
+      viewStatus,
+      viewFit,
+      viewportMaxHeight,
+      fullscreen,
     } = this.state;
     let editedPixelCount = 0;
     let maskedPixelCount = 0;
@@ -2314,13 +2702,20 @@ class MapPreview extends Component {
         if (value === "protect") protectedPixelCount += 1;
       }
     }
-    const mapPreviewSizeScale = Math.max(1, Math.round(optionValue_previewScale || 2));
-    const canvasWidth = mapPreviewSizeScale * 128 * optionValue_mapSize_x;
+    const viewScale = this.getViewScale();
+    const canvasWidth = Math.max(1, Math.round(viewScale * 128 * optionValue_mapSize_x));
+    /* Smaller than 1:1 the map is smoothed, the way it blends when looked
+       at from a distance; at 1:1 and above every block stays sharp. */
+    const smoothClass = viewScale < 1 ? " mapCanvasSmooth" : "";
+    const showProxy = this.needsViewProxy(viewScale);
+    const devicePixelRatio = window.devicePixelRatio || 1;
+    const proxyWidth = Math.max(1, Math.round(canvasWidth * devicePixelRatio));
+    const proxyHeight = Math.max(1, Math.round((canvasWidth * devicePixelRatio * optionValue_mapSize_y) / optionValue_mapSize_x));
     return (
-      <div className="section mapPreviewDiv">
+      <div className={`section mapPreviewDiv${fullscreen ? " mapPreviewFullscreen" : ""}`} ref={this.sectionRef}>
         <h2>{getLocaleString("MAP-PREVIEW/TITLE")}</h2>
         <input type="file" className="imgUpload" ref={this.fileInputRef} onChange={onFileDialogEvent} />
-        <div className="pixelEditor">
+        <div className={`pixelEditor${editorEnabled ? "" : " pixelEditorClosed"}`}>
           <div className="pixelEditorRow">
             <button
               type="button"
@@ -2330,25 +2725,6 @@ class MapPreview extends Component {
               title={this.t("PIXEL-EDITOR/TITLE-TT", "Per-pixel edits included in PNG and .litematic")}
             >
               {this.t("PIXEL-EDITOR/TITLE", "Pixel editor")}
-            </button>
-            {/* Сравнение «было/стало»: пока кнопка удерживается, видно
-                картинку до фильтров очистки. */}
-            <button
-              type="button"
-              className={`pixelEditorToggle compareBeforeButton${compareBefore ? " active" : ""}`}
-              onPointerDown={this.onCompareBeforeStart}
-              onPointerUp={this.onCompareAfterEnd}
-              onPointerLeave={this.onCompareAfterEnd}
-              onPointerCancel={this.onCompareAfterEnd}
-              onKeyDown={(event) => {
-                if (event.key === " " || event.key === "Enter") this.onCompareBeforeStart();
-              }}
-              onKeyUp={this.onCompareAfterEnd}
-              onBlur={this.onCompareAfterEnd}
-              disabled={!uploadedImage}
-              title={this.t("MAP-PREVIEW/COMPARE-TT", "Hold to see the picture before the cleanup filters")}
-            >
-              {this.t("MAP-PREVIEW/COMPARE", "Before/after")}
             </button>
             {editorEnabled ? (
               <React.Fragment>
@@ -2396,15 +2772,6 @@ class MapPreview extends Component {
                   />
                   <b>{this.state.editorWandTolerance}</b>
                 </label>
-                <span className="pixelEditorZoom">
-                  <button type="button" onClick={this.decreasePreviewScale} title={this.t("PIXEL-EDITOR/ZOOM-OUT", "Zoom out")}>−</button>
-                  <span>{optionValue_previewScale}×</span>
-                  <button type="button" onClick={this.increasePreviewScale} title={this.t("PIXEL-EDITOR/ZOOM-IN", "Zoom in")}>+</button>
-                  <button type="button" onClick={this.setPreviewScaleOne} title={this.t("PIXEL-EDITOR/ZOOM-ONE", "1:1")}>1:1</button>
-                  <button type="button" onClick={this.fitPreviewScale} title={this.t("PIXEL-EDITOR/ZOOM-FIT", "Fit to width")}>
-                    {this.t("PIXEL-EDITOR/ZOOM-FIT", "Fit")}
-                  </button>
-                </span>
                 <span className="pixelEditorCoords" ref={this.coordsRef}>X: – Y: –</span>
                 <span className="pixelEditorCount">
                   {editedPixelCount
@@ -2475,6 +2842,118 @@ class MapPreview extends Component {
             </React.Fragment>
           ) : null}
         </div>
+        {/* View bar: zoom of the map, full screen, before/after and checkpoints. */}
+        <div className="pixelEditor mapViewBar">
+          <div className="pixelEditorRow">
+            <span className="pixelEditorZoom" title={this.t("MAP-PREVIEW/ZOOM-TT", "Ctrl/⌘ + mouse wheel over the map also zooms")}>
+              <button
+                type="button"
+                onClick={this.decreasePreviewScale}
+                title={getLocaleString("MAP-PREVIEW/SCALE-MINUS-TT")}
+                aria-label={getLocaleString("MAP-PREVIEW/SCALE-MINUS-TT")}
+              >
+                −
+              </button>
+              <span className="mapViewScale">{formatViewScale(viewScale)}</span>
+              <button
+                type="button"
+                onClick={this.increasePreviewScale}
+                title={getLocaleString("MAP-PREVIEW/SCALE-PLUS-TT")}
+                aria-label={getLocaleString("MAP-PREVIEW/SCALE-PLUS-TT")}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className={viewFit ? "active" : ""}
+                onClick={this.fitPreviewScale}
+                title={this.t("MAP-PREVIEW/FIT-TT", "Zoom so the whole map is visible")}
+              >
+                {this.t("MAP-PREVIEW/FIT", "Fit")}
+              </button>
+              <button type="button" onClick={this.setPreviewScaleOne} title={getLocaleString("MAP-PREVIEW/SCALE-1TO1-TT")}>
+                1:1
+              </button>
+              <button
+                type="button"
+                className={`mapViewFullscreenButton${fullscreen ? " active" : ""}`}
+                onClick={this.toggleFullscreen}
+                title={this.t("MAP-PREVIEW/FULLSCREEN-TT", "Show the map on the whole screen. Esc leaves.")}
+              >
+                {fullscreen ? this.t("MAP-PREVIEW/FULLSCREEN-EXIT", "Exit full screen") : this.t("MAP-PREVIEW/FULLSCREEN", "Full screen")}
+              </button>
+            </span>
+            <span className="mapViewCompare">
+              <button
+                type="button"
+                className={`pixelEditorToggle compareBeforeButton${compareBefore ? " active" : ""}`}
+                onPointerDown={this.onComparePointerDown}
+                onPointerUp={this.onComparePointerEnd}
+                onPointerLeave={this.onComparePointerEnd}
+                onPointerCancel={this.onComparePointerEnd}
+                onClick={this.onCompareClick}
+                disabled={!uploadedImage}
+                aria-pressed={compareBefore}
+                title={this.t("MAP-PREVIEW/COMPARE-TT", "Click to switch between the map as it is now and the picture chosen on the right. Hold to peek.")}
+              >
+                {this.t("MAP-PREVIEW/COMPARE", "Before/after")}
+              </button>
+              <select
+                value={compareTarget}
+                onChange={this.onCompareTargetChange}
+                disabled={!uploadedImage}
+                title={this.t("MAP-PREVIEW/COMPARE-TARGET-TT", "What the Before/after button shows")}
+                aria-label={this.t("MAP-PREVIEW/COMPARE-TARGET-TT", "What the Before/after button shows")}
+              >
+                <option value="original">{this.t("MAP-PREVIEW/COMPARE-ORIGINAL", "Original image")}</option>
+                {checkpoints.map((checkpoint) => (
+                  <option key={checkpoint.id} value={checkpoint.id}>
+                    {this.getCheckpointLabel(checkpoint)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={this.addCheckpoint}
+                disabled={!uploadedImage}
+                title={this.t("MAP-PREVIEW/CHECKPOINT-ADD-TT", "Remember how the map looks now and the settings that made it, to compare with it or go back to it later")}
+              >
+                {this.t("MAP-PREVIEW/CHECKPOINT-ADD", "+ Checkpoint")}
+              </button>
+              <button
+                type="button"
+                onClick={this.restoreCheckpoint}
+                disabled={compareTarget === "original"}
+                title={this.t("MAP-PREVIEW/CHECKPOINT-RESTORE-TT", "Put the settings, blocks and pixel edits back to what they were when this checkpoint was made")}
+              >
+                {this.t("MAP-PREVIEW/CHECKPOINT-RESTORE", "Restore")}
+              </button>
+              <button
+                type="button"
+                onClick={this.removeCheckpoint}
+                disabled={compareTarget === "original"}
+                title={this.t("MAP-PREVIEW/CHECKPOINT-DELETE-TT", "Delete the chosen checkpoint")}
+                aria-label={this.t("MAP-PREVIEW/CHECKPOINT-DELETE-TT", "Delete the chosen checkpoint")}
+              >
+                ✕
+              </button>
+            </span>
+            <span className="mapViewStatus" role="status">
+              {compareBefore
+                ? this.t("MAP-PREVIEW/COMPARE-SHOWING", "Showing: {name}").replace("{name}", this.getCompareTargetLabel())
+                : viewStatus}
+            </span>
+          </div>
+        </div>
+        <div
+          className={`mapViewport${compareBefore ? " mapViewportComparing" : ""}`}
+          ref={this.viewportRef}
+          style={fullscreen || !viewportMaxHeight ? undefined : { maxHeight: `${viewportMaxHeight}px` }}
+          onPointerDown={this.onViewPointerDown}
+          onPointerMove={this.onViewPointerMove}
+          onPointerUp={this.onViewPointerEnd}
+          onPointerCancel={this.onViewPointerEnd}
+        >
         <div className="mapCanvasWrap">
           <span
             className="gridOverlay"
@@ -2496,17 +2975,27 @@ class MapPreview extends Component {
             />
           ) : null}
           <canvas
-            className={`mapCanvas${editorEnabled ? " mapCanvasEditing" : ""}`}
+            className={`mapCanvas${editorEnabled ? " mapCanvasEditing" : ""}${smoothClass}${compareBefore || showProxy ? " mapCanvasCovered" : ""}`}
             width={128 * optionValue_mapSize_x}
             height={128 * optionValue_mapSize_y}
             ref={this.canvasRef_display}
             style={{
               width: `${canvasWidth.toString()}px`,
               touchAction: editorEnabled ? "none" : undefined,
-              cursor: editorEnabled ? (editorTool === "pick" || editorTool === "select" ? "crosshair" : editorTool === "move" ? "move" : "cell") : "pointer",
+              cursor: editorEnabled
+                ? editorTool === "pick" || editorTool === "select"
+                  ? "crosshair"
+                  : editorTool === "move"
+                    ? "move"
+                    : "cell"
+                : fullscreen
+                  ? "default"
+                  : "pointer",
             }}
             onClick={() => {
-              if (!editorEnabled) this.fileInputRef.current.click();
+              /* Not after dragging the map, and not in full screen: a file
+                 dialog would throw the browser out of it. */
+              if (!editorEnabled && !fullscreen && !this.suppressCanvasClick) this.fileInputRef.current.click();
             }}
             onPointerDown={this.onEditorPointerDown}
             onPointerMove={this.onEditorPointerMove}
@@ -2516,6 +3005,19 @@ class MapPreview extends Component {
               if (editorEnabled) event.preventDefault();
             }}
           />
+          {/* The picture the map is compared with. It exists only while the
+              comparison is on: every extra canvas of a large map costs a
+              lot of memory. */}
+          {compareBefore ? (
+            <canvas
+              className={`compareOverlay${smoothClass}${showProxy ? " mapCanvasCovered" : ""}`}
+              width={128 * optionValue_mapSize_x}
+              height={128 * optionValue_mapSize_y}
+              ref={this.canvasRef_compare}
+            />
+          ) : null}
+          {/* Zoomed out: an averaged copy of whatever is shown above. */}
+          {showProxy ? <canvas className="mapViewProxy" width={proxyWidth} height={proxyHeight} ref={this.canvasRef_proxy} /> : null}
           {/* Оверлеи редактора создаются только когда редактор включён:
               на большой карте каждый лишний холст — это сотни мегабайт. */}
           {editorEnabled ? (
@@ -2535,6 +3037,7 @@ class MapPreview extends Component {
             </React.Fragment>
           ) : null}
           <canvas className="displayNone" width={128 * optionValue_mapSize_x} height={128 * optionValue_mapSize_y} ref={this.canvasRef_source}></canvas>
+        </div>
         </div>
         {editorEnabled && editorSelection ? (
           <div className="pixelEditorSelectionBar" role="toolbar" aria-label={this.t("PIXEL-EDITOR/ACTIONS-ARIA", "Selection actions")}>
@@ -2592,31 +3095,6 @@ class MapPreview extends Component {
                 точно. Подробности — в подсказке, чтобы строка оставалась
                 короткой. */}
             <PaletteAccuracy accuracy={quantisationAccuracy} getLocaleString={getLocaleString} />
-          </div>
-          <div>
-            <button type="button" className="previewModeButton" onClick={this.setPreviewScaleOne} title={getLocaleString("MAP-PREVIEW/SCALE-1TO1-TT")}>
-              1:1
-            </button>
-            <Tooltip tooltipText={getLocaleString("MAP-PREVIEW/SCALE-PLUS-TT")}>
-              <button
-                type="button"
-                className="sizeButton"
-                aria-label={getLocaleString("MAP-PREVIEW/SCALE-PLUS-TT")}
-                onClick={this.increasePreviewScale}
-              >
-                +
-              </button>
-            </Tooltip>
-            <Tooltip tooltipText={getLocaleString("MAP-PREVIEW/SCALE-MINUS-TT")}>
-              <button
-                type="button"
-                className="sizeButton"
-                aria-label={getLocaleString("MAP-PREVIEW/SCALE-MINUS-TT")}
-                onClick={this.decreasePreviewScale}
-              >
-                -
-              </button>
-            </Tooltip>
           </div>
         </div>
         <div

@@ -1443,6 +1443,1377 @@ function colourSetIdAndToneToRGB(colourSetId, tone) {
   return coloursJSON[colourSetId]["tonesRGB"][tone];
 }
 
+/* --------------------------------------------------------------------------
+   Palette fit: preprocessing that knows which colours can be placed.
+
+   Brightness, contrast, saturation, gamma and auto levels all work towards
+   the full 0..255 range. A flat carpet map has 16 colours that only reach
+   from about 21 to 220 and are far less saturated than a photo, so a large
+   part of the picture asks for colours that no mix of carpets can show.
+   Error diffusion then carries an error it can never pay off: highlights
+   burn out, shadows close up and saturated areas smear into wrong hues.
+
+   The fit moves the picture into the range the palette can reproduce
+   before any dithering happens:
+
+     1. Tone range. Lights above the lightest tone of the palette and darks
+        below the darkest one are bent into the range in between. The
+        midtones, where faces are, are not touched.
+     2. Colour range. Mixing tones can only produce colours inside the
+        convex hull of the palette. Colours outside are pulled in with a
+        soft knee: colours well inside stay as they are, colours outside
+        keep their order instead of all landing on the same spot. They are
+        pulled towards the most saturated colour the palette has in their
+        hue, so a red stays red instead of turning into a pale mix.
+     3. Solid areas. Colours are pulled towards the palette colour they
+        look most like, so that an area that is nearly one colour becomes
+        exactly that colour and needs no dithering at all.
+     4. Smoothing. Differences that are much smaller than the distance
+        between two neighbouring palette colours cannot be shown, dithering
+        only turns them into grain. They are evened out, edges stay.
+     5. Detail. Local contrast is raised so that edges survive the coarse
+        palette.
+
+   Steps 1 to 3 only depend on the colour of a pixel, so they are baked
+   into a 33x33x33 lookup table. The table is rebuilt when the palette, the
+   sliders or the tonal range of the picture change, and a map of any size
+   is then a single pass of table lookups. Steps 4 and 5 look at the
+   neighbours of a pixel and run before the table.
+
+   The hull is built in gamma encoded sRGB because that is the space the
+   dithering below works in: an error diffusion keeps the mean of exactly
+   those values.
+   -------------------------------------------------------------------------- */
+var optionValue_paletteFit_enabled = false;
+var optionValue_paletteFit_strength = 100;
+var optionValue_paletteFit_smooth = 0;
+var optionValue_paletteFit_detail = 0;
+var optionValue_paletteFit_solid = 0;
+/* The hull and the light-dark axis of the palette. Belongs to the tone set. */
+var paletteFitModel = null;
+var paletteFitLut = null;
+var paletteFitLutKey = "";
+var PALETTE_FIT_LUT_SIZE = 33;
+/* How far towards the hull a colour may go before the knee starts. */
+var PALETTE_FIT_KNEE = 0.75;
+/* How wide the bent part of the tone curve is, as a multiple of what has to
+   be squeezed into it. */
+var PALETTE_FIT_SHOULDER = 2;
+/* Where a colour outside the palette is pulled to: 0 is the light-dark
+   axis (keeps the lightness, loses the colour), 1 is the cusp of its hue
+   (keeps the colour, loses the lightness). */
+var PALETTE_FIT_CUSP = 0.75;
+/* A colour that is darker than its cusp would have to get lighter to stay
+   saturated. A shadow that turns lighter looks wrong sooner than a shadow
+   that loses a little colour, so it only goes a part of the way. */
+var PALETTE_FIT_CUSP_DARK = 0.25;
+var PALETTE_FIT_HUES = 90;
+/* How much more saturated a colour counts as when it is matched to a
+   colour of a small palette (see fitSolidify). */
+var PALETTE_FIT_SOLID_VIVID = 2;
+/* How close (in levels per channel) a pixel has to be to a palette colour
+   to be set to it after the solid areas pull. */
+var PALETTE_FIT_SNAP = 3;
+var paletteFitLinearTable = null;
+
+function fitSrgbToLinear(value) {
+  const channel = value / 255;
+  if (channel <= 0) return 0;
+  return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+}
+
+function fitLinearToSrgb(value) {
+  if (value <= 0) return 0;
+  const channel = value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1 / 2.4) - 0.055;
+  return channel * 255;
+}
+
+/* sRGB (0..255, may be fractional) to Oklab. Writes into out. */
+function fitRgbToOklab(red, green, blue, out) {
+  const r = fitSrgbToLinear(red);
+  const g = fitSrgbToLinear(green);
+  const b = fitSrgbToLinear(blue);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  out[0] = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  out[1] = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  out[2] = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return out;
+}
+
+/* Oklab to sRGB (0..255, not clamped). Writes into out. */
+function fitOklabToRgb(lightness, a, b, out) {
+  const l = lightness + 0.3963377774 * a + 0.2158037573 * b;
+  const m = lightness - 0.1055613458 * a - 0.0638541728 * b;
+  const s = lightness - 0.0894841775 * a - 1.291485548 * b;
+  const l3 = l * l * l;
+  const m3 = m * m * m;
+  const s3 = s * s * s;
+  out[0] = fitLinearToSrgb(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3);
+  out[1] = fitLinearToSrgb(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3);
+  out[2] = fitLinearToSrgb(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3);
+  return out;
+}
+
+/* The tones the fit works with: every tone that can be placed, once. */
+function fitCollectPoints() {
+  const points = [];
+  const seen = new Set();
+  for (const entry of flatToneList) {
+    if (entry.colourSetId === alphaColorIdx.toString()) continue;
+    const rgb = entry.rgb;
+    if (!rgb || rgb.some((channel) => !Number.isFinite(channel) || channel < 0 || channel > 255)) continue;
+    const key = (rgb[0] << 16) + (rgb[1] << 8) + rgb[2];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    points.push([rgb[0], rgb[1], rgb[2]]);
+  }
+  return points;
+}
+
+/* A large palette has far more tones than hull corners. Only the tones that
+   are the outermost one in some direction can be a corner, so the rest is
+   dropped before the faces are searched. */
+function fitExtremePoints(points) {
+  if (points.length <= 64) return points;
+  const chosen = new Set();
+  const directions = 600;
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let index = 0; index < directions; index++) {
+    const z = 1 - (2 * (index + 0.5)) / directions;
+    const radius = Math.sqrt(1 - z * z);
+    const x = Math.cos(golden * index) * radius;
+    const y = Math.sin(golden * index) * radius;
+    let best = 0;
+    let bestValue = -Infinity;
+    for (let position = 0; position < points.length; position++) {
+      const point = points[position];
+      const value = point[0] * x + point[1] * y + point[2] * z;
+      if (value > bestValue) {
+        bestValue = value;
+        best = position;
+      }
+    }
+    chosen.add(best);
+  }
+  return Array.from(chosen).map((position) => points[position]);
+}
+
+/* The faces of the convex hull as planes n*x <= d. Every triple of tones
+   spans a plane, and it is a face when all other tones are on one side of
+   it. The coordinates are integers, so the test is exact. Returns an empty
+   list when the tones are all in one plane (or on one line). */
+function fitHullPlanes(points) {
+  const planes = [];
+  const seen = new Set();
+  const count = points.length;
+  for (let i = 0; i < count; i++) {
+    const p = points[i];
+    for (let j = i + 1; j < count; j++) {
+      const q = points[j];
+      const ux = q[0] - p[0];
+      const uy = q[1] - p[1];
+      const uz = q[2] - p[2];
+      for (let k = j + 1; k < count; k++) {
+        const r = points[k];
+        const vx = r[0] - p[0];
+        const vy = r[1] - p[1];
+        const vz = r[2] - p[2];
+        let nx = uy * vz - uz * vy;
+        let ny = uz * vx - ux * vz;
+        let nz = ux * vy - uy * vx;
+        if (nx === 0 && ny === 0 && nz === 0) continue; // the three tones are on one line
+        let offset = nx * p[0] + ny * p[1] + nz * p[2];
+        let above = false;
+        let below = false;
+        for (let m = 0; m < count; m++) {
+          const side = nx * points[m][0] + ny * points[m][1] + nz * points[m][2] - offset;
+          if (side > 0) above = true;
+          else if (side < 0) below = true;
+          if (above && below) break;
+        }
+        if (above === below) continue; // not a face, or every tone is in this plane
+        if (above) {
+          nx = -nx;
+          ny = -ny;
+          nz = -nz;
+          offset = -offset;
+        }
+        const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        nx /= length;
+        ny /= length;
+        nz /= length;
+        offset /= length;
+        // several triples describe the same face
+        const key = Math.round(nx * 4096) + "," + Math.round(ny * 4096) + "," + Math.round(nz * 4096) + "," + Math.round(offset * 16);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        planes.push(nx, ny, nz, offset);
+      }
+    }
+  }
+  return new Float64Array(planes);
+}
+
+/* The hull of all tones. A small palette is searched directly. For a large
+   one the faces are built from the outermost tones first, and every tone
+   that still sticks out is added until none is left. */
+function fitHullOf(points) {
+  let corners = fitExtremePoints(points);
+  let planes = fitHullPlanes(corners);
+  if (corners === points) return planes;
+  for (let round = 0; round < 12 && planes.length > 0; round++) {
+    const missed = [];
+    for (const point of points) {
+      for (let index = 0; index < planes.length; index += 4) {
+        if (planes[index] * point[0] + planes[index + 1] * point[1] + planes[index + 2] * point[2] > planes[index + 3] + 1e-6) {
+          missed.push(point);
+          break;
+        }
+      }
+    }
+    if (missed.length === 0) break;
+    corners = corners.concat(missed);
+    planes = fitHullPlanes(corners);
+  }
+  return planes;
+}
+
+function fitBuildModel() {
+  const points = fitCollectPoints();
+  if (points.length === 0) return null;
+  const lab = [0, 0, 0];
+  let dark = points[0];
+  let light = points[0];
+  let darkLightness = Infinity;
+  let lightLightness = -Infinity;
+  for (const point of points) {
+    const lightness = fitRgbToOklab(point[0], point[1], point[2], lab)[0];
+    if (lightness < darkLightness) {
+      darkLightness = lightness;
+      dark = point;
+    }
+    if (lightness > lightLightness) {
+      lightLightness = lightness;
+      light = point;
+    }
+  }
+  const planes = fitHullOf(points);
+
+  /* The lightness along the axis from the darkest to the lightest tone.
+     The axis is inside the hull, colours are pulled towards it. For the
+     carpets this is the grey axis from the black to the white carpet. */
+  const steps = 64;
+  const axisLightness = new Float64Array(steps + 1);
+  for (let step = 0; step <= steps; step++) {
+    const share = step / steps;
+    axisLightness[step] = fitRgbToOklab(
+      dark[0] + (light[0] - dark[0]) * share,
+      dark[1] + (light[1] - dark[1]) * share,
+      dark[2] + (light[2] - dark[2]) * share,
+      lab
+    )[0];
+  }
+
+  /* How far apart neighbouring palette colours are: the median distance of
+     a tone to its nearest other tone. Anything much smaller than this in
+     the picture is lost in the dithering. */
+  const nearest = [];
+  for (let i = 0; i < points.length; i++) {
+    let best = Infinity;
+    for (let j = 0; j < points.length; j++) {
+      if (i === j) continue;
+      const dr = points[i][0] - points[j][0];
+      const dg = points[i][1] - points[j][1];
+      const db = points[i][2] - points[j][2];
+      best = Math.min(best, dr * dr + dg * dg + db * db);
+    }
+    if (best !== Infinity) nearest.push(Math.sqrt(best));
+  }
+  nearest.sort((first, second) => first - second);
+  const spacing = nearest.length > 0 ? nearest[nearest.length >> 1] : 255;
+
+  const model = {
+    points: points,
+    planes: planes,
+    solid: planes.length >= 16, // at least four faces: the hull has a volume
+    dark: dark,
+    light: light,
+    darkLightness: darkLightness,
+    lightLightness: lightLightness,
+    axisLightness: axisLightness,
+    spacing: spacing,
+  };
+  if (model.solid) fitBuildCusps(model);
+
+  const paletteLab = new Float64Array(points.length * 3);
+  for (let index = 0; index < points.length; index++) {
+    fitRgbToOklab(points[index][0], points[index][1], points[index][2], lab);
+    paletteLab[index * 3] = lab[0];
+    paletteLab[index * 3 + 1] = lab[1];
+    paletteLab[index * 3 + 2] = lab[2];
+  }
+
+  model.lab = paletteLab;
+
+  /* The same spacing as above, measured the way the solid areas compare
+     colours. A palette of a few dyes is far more saturated than a photo,
+     and the comparison makes up for that; a palette with hundreds of tones
+     has a muted tone for every muted colour and needs no help. */
+  const labNearest = [];
+  for (let i = 0; i < paletteLab.length; i += 3) {
+    let best = Infinity;
+    for (let j = 0; j < paletteLab.length; j += 3) {
+      if (i === j) continue;
+      best = Math.min(best, fitLookDistance(paletteLab, j, paletteLab[i], paletteLab[i + 1], paletteLab[i + 2]));
+    }
+    if (best !== Infinity) labNearest.push(Math.sqrt(best));
+  }
+  labNearest.sort((first, second) => first - second);
+  model.labSpacing = labNearest.length > 0 ? labNearest[labNearest.length >> 1] : 1;
+  model.vivid = model.solid ? 1 + (PALETTE_FIT_SOLID_VIVID - 1) * Math.max(0, Math.min(1, (model.labSpacing - 0.03) / 0.05)) : 1;
+  return model;
+}
+
+/* How different a colour looks from a palette colour (squared, Oklab). The
+   hue counts for more than the lightness: dithering can still fix a
+   lightness that is a little off, a wrong hue is simply wrong. */
+function fitLookDistance(palette, index, lightness, a, b) {
+  const dl = palette[index] - lightness;
+  const da = palette[index + 1] - a;
+  const db = palette[index + 2] - b;
+  return dl * dl + 2.5 * (da * da + db * db);
+}
+
+function fitInsideHull(planes, red, green, blue) {
+  for (let index = 0; index < planes.length; index += 4) {
+    if (planes[index] * red + planes[index + 1] * green + planes[index + 2] * blue > planes[index + 3] + 0.01) return false;
+  }
+  return true;
+}
+
+/* The cusp of every hue: the most saturated colour the palette can mix in
+   that hue, and how light it is. The orange cusp of the carpets is the
+   orange carpet itself, the cusp between two carpets is somewhere on the
+   line between them. Hue and saturation are measured from the light-dark
+   axis, so this also works for a palette whose axis is not grey. */
+function fitBuildCusps(model) {
+  const hues = PALETTE_FIT_HUES;
+  const levels = 32;
+  const cuspLightness = new Float64Array(hues);
+  const cuspChroma = new Float64Array(hues);
+  const span = model.lightLightness - model.darkLightness;
+  const axis = [0, 0, 0];
+  const lab = [0, 0, 0];
+  const rgb = [0, 0, 0];
+  const axisLab = new Float64Array(levels * 3);
+  for (let level = 0; level < levels; level++) {
+    fitAxisPoint(model, model.darkLightness + (span * (level + 0.5)) / levels, axis);
+    fitRgbToOklab(axis[0], axis[1], axis[2], lab);
+    axisLab[level * 3] = lab[0];
+    axisLab[level * 3 + 1] = lab[1];
+    axisLab[level * 3 + 2] = lab[2];
+  }
+  for (let hue = 0; hue < hues; hue++) {
+    const angle = (hue / hues) * 2 * Math.PI;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    let bestChroma = 0;
+    let bestLightness = model.darkLightness + span / 2;
+    for (let level = 0; level < levels; level++) {
+      const lightness = axisLab[level * 3];
+      const a = axisLab[level * 3 + 1];
+      const b = axisLab[level * 3 + 2];
+      // the furthest point of the hull in this hue, found by halving
+      let inside = 0;
+      let outside = 0.5;
+      for (let round = 0; round < 14; round++) {
+        const middle = (inside + outside) / 2;
+        fitOklabToRgb(lightness, a + cos * middle, b + sin * middle, rgb);
+        if (fitInsideHull(model.planes, rgb[0], rgb[1], rgb[2])) inside = middle;
+        else outside = middle;
+      }
+      if (inside > bestChroma) {
+        bestChroma = inside;
+        bestLightness = lightness;
+      }
+    }
+    cuspLightness[hue] = bestLightness;
+    cuspChroma[hue] = bestChroma;
+  }
+  model.cuspLightness = cuspLightness;
+  model.cuspChroma = cuspChroma;
+}
+
+/* The point of the light-dark axis with the given lightness. */
+function fitAxisPoint(model, lightness, out) {
+  const table = model.axisLightness;
+  const last = table.length - 1;
+  let share;
+  if (lightness <= table[0]) share = 0;
+  else if (lightness >= table[last]) share = 1;
+  else {
+    let low = 0;
+    let high = last;
+    while (high - low > 1) {
+      const middle = (low + high) >> 1;
+      if (table[middle] <= lightness) low = middle;
+      else high = middle;
+    }
+    const span = table[high] - table[low];
+    share = (low + (span > 0 ? (lightness - table[low]) / span : 0)) / last;
+  }
+  out[0] = model.dark[0] + (model.light[0] - model.dark[0]) * share;
+  out[1] = model.dark[1] + (model.light[1] - model.dark[1]) * share;
+  out[2] = model.dark[2] + (model.light[2] - model.dark[2]) * share;
+  return out;
+}
+
+/* How far a ray from a point inside the hull can go before it leaves the
+   hull, as a multiple of the direction. */
+function fitHullExit(planes, origin, dx, dy, dz) {
+  let exit = Infinity;
+  for (let index = 0; index < planes.length; index += 4) {
+    const along = planes[index] * dx + planes[index + 1] * dy + planes[index + 2] * dz;
+    if (along <= 1e-9) continue;
+    const room = planes[index + 3] - (planes[index] * origin[0] + planes[index + 1] * origin[1] + planes[index + 2] * origin[2]);
+    const reach = room <= 0 ? 0 : room / along;
+    if (reach < exit) exit = reach;
+  }
+  return exit;
+}
+
+/* The closest point of the hull, for palettes without a volume (two tones,
+   or greys only). Walks towards the tone that is furthest in the direction
+   of the target until no tone is closer. */
+function fitClosestHullPoint(points, target, out) {
+  let x = points[0][0];
+  let y = points[0][1];
+  let z = points[0][2];
+  for (let round = 0; round < 48; round++) {
+    const dx = target[0] - x;
+    const dy = target[1] - y;
+    const dz = target[2] - z;
+    let best = null;
+    let bestValue = dx * x + dy * y + dz * z + 1e-6;
+    for (const point of points) {
+      const value = dx * point[0] + dy * point[1] + dz * point[2];
+      if (value > bestValue) {
+        bestValue = value;
+        best = point;
+      }
+    }
+    if (!best) break;
+    const sx = best[0] - x;
+    const sy = best[1] - y;
+    const sz = best[2] - z;
+    const length = sx * sx + sy * sy + sz * sz;
+    if (length === 0) break;
+    const step = Math.max(0, Math.min(1, (dx * sx + dy * sy + dz * sz) / length));
+    x += sx * step;
+    y += sy * step;
+    z += sz * step;
+  }
+  out[0] = x;
+  out[1] = y;
+  out[2] = z;
+  return out;
+}
+
+/* Moves one colour into the palette. range = [low, high] is the lightness
+   range of the picture, strength and solid are 0..1. Writes the result
+   (sRGB, 0..255) into out. */
+function fitColour(model, red, green, blue, range, strength, solid, out) {
+  if (strength > 0) {
+    fitIntoRange(model, red, green, blue, range, out);
+    out[0] = red + (out[0] - red) * strength;
+    out[1] = green + (out[1] - green) * strength;
+    out[2] = blue + (out[2] - blue) * strength;
+  } else {
+    out[0] = red;
+    out[1] = green;
+    out[2] = blue;
+  }
+  if (solid > 0) fitSolidify(model, solid, out);
+  return out;
+}
+
+/* Steps 1 and 2: the tone range and the colour range. */
+function fitIntoRange(model, red, green, blue, range, out) {
+  const lab = fitRgbToOklab(red, green, blue, out);
+  const span = model.lightLightness - model.darkLightness;
+
+  /* Tone range. Everything the palette can show stays exactly as it is.
+     Only the two ends are bent: the lights above the lightest tone share
+     the last stretch below it, the darks below the darkest tone share the
+     first stretch above it. A picture that already sits inside the range
+     of the palette is left alone. */
+  let lightness = lab[0];
+  const over = range[1] - model.lightLightness;
+  if (over > 0) {
+    const room = Math.min(PALETTE_FIT_SHOULDER * over, 0.45 * span);
+    const knee = model.lightLightness - room;
+    if (lightness > knee) {
+      const share = Math.min(1, (lightness - knee) / (range[1] - knee));
+      lightness = knee + room * (1 - Math.pow(1 - share, (range[1] - knee) / Math.max(1e-6, room)));
+    }
+  }
+  const under = model.darkLightness - range[0];
+  if (under > 0) {
+    const room = Math.min(PALETTE_FIT_SHOULDER * under, 0.45 * span);
+    const knee = model.darkLightness + room;
+    if (lightness < knee) {
+      const share = Math.min(1, (knee - lightness) / (knee - range[0]));
+      lightness = knee - room * (1 - Math.pow(1 - share, (knee - range[0]) / Math.max(1e-6, room)));
+    }
+  }
+  lightness = Math.max(model.darkLightness, Math.min(model.lightLightness, lightness));
+  /* A highlight that gets darker loses its colour in the same proportion,
+     the way a dimmer screen would show it. A shadow that is lifted does not
+     gain any. */
+  const chromaShare = lab[0] > 1e-6 ? Math.min(1, lightness / lab[0]) : 1;
+  const a = lab[1] * chromaShare;
+  const b = lab[2] * chromaShare;
+  fitOklabToRgb(lightness, a, b, out);
+  const targetRed = out[0];
+  const targetGreen = out[1];
+  const targetBlue = out[2];
+
+  if (!model.solid) {
+    return fitClosestHullPoint(model.points, [targetRed, targetGreen, targetBlue], out);
+  }
+
+  /* Colour range. A colour outside the hull has to give something up.
+     Pulling it straight towards the axis keeps its lightness and costs
+     nearly all of its colour: an orange suit turns into a pale salmon made
+     of three carpets. The colour is pulled towards a point most of the way
+     to the cusp of its hue instead, which gives up some lightness and
+     keeps the colour, and lands it next to the palette colours of that
+     hue. */
+  const axis = fitAxisPoint(model, lightness, out);
+  const axisLab = fitRgbToOklab(axis[0], axis[1], axis[2], out);
+  const offsetA = a - axisLab[1];
+  const offsetB = b - axisLab[2];
+  const chroma = Math.sqrt(offsetA * offsetA + offsetB * offsetB);
+  let originRed;
+  let originGreen;
+  let originBlue;
+  let anchored = false;
+  if (chroma > 1e-5) {
+    const cusp = fitCuspOf(model, offsetA, offsetB, out);
+    const cuspChroma = cusp[0];
+    const cuspLightness = cusp[1];
+    if (cuspChroma > 1e-4) {
+      /* A nearly grey colour keeps its own lightness and the axis as its
+         anchor, so that nothing jumps where the hue stops meaning much. */
+      const colourful = Math.min(1, chroma / cuspChroma);
+      const towards = cuspLightness < lightness ? 1 : PALETTE_FIT_CUSP_DARK;
+      const anchorLightness = lightness + (cuspLightness - lightness) * colourful * towards;
+      let anchorChroma = Math.min(PALETTE_FIT_CUSP * cuspChroma, 0.6 * chroma);
+      fitAxisPoint(model, anchorLightness, out);
+      const anchorAxis = fitRgbToOklab(out[0], out[1], out[2], out);
+      const anchorAxisLightness = anchorAxis[0];
+      const anchorAxisA = anchorAxis[1];
+      const anchorAxisB = anchorAxis[2];
+      for (let round = 0; round < 6; round++) {
+        fitOklabToRgb(
+          anchorAxisLightness,
+          anchorAxisA + (offsetA / chroma) * anchorChroma,
+          anchorAxisB + (offsetB / chroma) * anchorChroma,
+          out
+        );
+        if (fitInsideHull(model.planes, out[0], out[1], out[2])) {
+          anchored = true;
+          break;
+        }
+        anchorChroma /= 2; // the cusps are only known every few degrees
+      }
+      originRed = out[0];
+      originGreen = out[1];
+      originBlue = out[2];
+    }
+  }
+  if (!anchored) {
+    const origin = fitAxisPoint(model, lightness, out);
+    originRed = origin[0];
+    originGreen = origin[1];
+    originBlue = origin[2];
+  }
+  const origin = [originRed, originGreen, originBlue];
+  const dx = targetRed - originRed;
+  const dy = targetGreen - originGreen;
+  const dz = targetBlue - originBlue;
+  const exit = fitHullExit(model.planes, origin, dx, dy, dz);
+  let scale = 1;
+  if (exit !== Infinity) {
+    if (exit <= 1e-9) {
+      scale = 0; // the hull has no room at all in this direction
+    } else {
+      /* position: 1 is the surface of the hull. Up to the knee nothing
+         changes, beyond it the colours are squeezed into what is left. */
+      const position = 1 / exit;
+      if (position > PALETTE_FIT_KNEE) {
+        const room = 1 - PALETTE_FIT_KNEE;
+        const over = (position - PALETTE_FIT_KNEE) / room;
+        const squeezed = PALETTE_FIT_KNEE + (room * over) / Math.pow(1 + Math.pow(over, 1.2), 1 / 1.2);
+        scale = squeezed / position;
+      }
+    }
+  }
+  out[0] = originRed + dx * scale;
+  out[1] = originGreen + dy * scale;
+  out[2] = originBlue + dz * scale;
+  return out;
+}
+
+/* The cusp of the hue that (a, b) points to: out = [chroma, lightness]. */
+function fitCuspOf(model, a, b, out) {
+  const hues = PALETTE_FIT_HUES;
+  const position = ((Math.atan2(b, a) / (2 * Math.PI) + 1) % 1) * hues;
+  const hue = Math.floor(position) % hues;
+  const next = (hue + 1) % hues;
+  const share = position - Math.floor(position);
+  out[0] = model.cuspChroma[hue] + (model.cuspChroma[next] - model.cuspChroma[hue]) * share;
+  out[1] = model.cuspLightness[hue] + (model.cuspLightness[next] - model.cuspLightness[hue]) * share;
+  return out;
+}
+
+/* Step 3: solid areas. Every colour is pulled towards the palette colour it
+   looks most like. The pull is strong close to that colour and fades to
+   nothing halfway to the next one, so areas that are nearly one palette
+   colour become exactly that colour and need no dithering, while the
+   borders between two colours stay where they were. "Looks most like" is
+   measured in Oklab: the plain RGB distance calls a skin tone grey and an
+   orange suit pink. */
+function fitSolidify(model, solid, out) {
+  const red = out[0];
+  const green = out[1];
+  const blue = out[2];
+  const lab = fitRgbToOklab(red, green, blue, out);
+  const lightness = lab[0];
+  let a = lab[1];
+  let b = lab[2];
+  const palette = model.lab;
+  /* A photo is far less saturated than a palette of dyes: the shadow on a
+     face has a third of the colour of the orange carpet and would always
+     be matched to grey. A colour that is not close to any palette colour
+     is therefore compared as if it were more saturated, which asks "which
+     hue is this" instead of "how grey is this". It never counts as more
+     saturated than the palette is in that hue, and next to a palette
+     colour the plain comparison is used, so that a palette colour is
+     always matched to itself. */
+  const chroma = Math.sqrt(a * a + b * b);
+  if (model.vivid > 1 && chroma > 1e-6) {
+    let closest = Infinity;
+    for (let index = 0; index < palette.length; index += 3) {
+      const distance = fitLookDistance(palette, index, lightness, a, b);
+      if (distance < closest) closest = distance;
+    }
+    const away = Math.min(1, Math.sqrt(closest) / (0.5 * model.labSpacing));
+    const limit = fitCuspOf(model, a, b, out)[0];
+    const boosted = Math.max(chroma, Math.min(chroma * (1 + (model.vivid - 1) * away), limit));
+    a *= boosted / chroma;
+    b *= boosted / chroma;
+  }
+  let best = 0;
+  let bestDistance = Infinity;
+  let secondDistance = Infinity;
+  for (let index = 0; index < palette.length; index += 3) {
+    const distance = fitLookDistance(palette, index, lightness, a, b);
+    if (distance < bestDistance) {
+      secondDistance = bestDistance;
+      bestDistance = distance;
+      best = index;
+    } else if (distance < secondDistance) {
+      secondDistance = distance;
+    }
+  }
+  const tone = model.points[best / 3];
+  let keep = 1;
+  if (secondDistance !== Infinity && secondDistance > 0) {
+    const first = Math.sqrt(bestDistance);
+    const second = Math.sqrt(secondDistance);
+    // 0 on the palette colour, 1 halfway to the next one
+    const position = (2 * first) / (first + second);
+    keep = Math.pow(position, 3 * solid);
+  } else if (secondDistance === Infinity) {
+    keep = 1 - solid; // a single tone: there is no border to keep
+  }
+  out[0] = tone[0] + (red - tone[0]) * keep;
+  out[1] = tone[1] + (green - tone[1]) * keep;
+  out[2] = tone[2] + (blue - tone[2]) * keep;
+  return out;
+}
+
+/* The lookup table is 8 levels wide, so right next to a palette colour the
+   pull of the solid areas ends a level or two short. An error diffusion
+   turns that leftover into a stray dot every few dozen pixels, which is
+   exactly the speckle the pull is there to remove. Pixels that ended up
+   within a few levels of a palette colour are therefore set to it.
+
+   The palette colours are sorted into a coarse grid, so that a pixel only
+   looks at the one or two colours that can be that close. */
+function fitBuildSnapGrid(model) {
+  const reach = PALETTE_FIT_SNAP;
+  const grid = new Array(4096);
+  for (let index = 0; index < model.points.length; index++) {
+    const point = model.points[index];
+    const low = point.map((channel) => Math.max(0, channel - reach) >> 4);
+    const high = point.map((channel) => Math.min(255, channel + reach) >> 4);
+    for (let red = low[0]; red <= high[0]; red++) {
+      for (let green = low[1]; green <= high[1]; green++) {
+        for (let blue = low[2]; blue <= high[2]; blue++) {
+          const cell = (red << 8) | (green << 4) | blue;
+          if (!grid[cell]) grid[cell] = [];
+          grid[cell].push(index);
+        }
+      }
+    }
+  }
+  return grid;
+}
+
+function fitSnap(data, model) {
+  if (!model.snapGrid) model.snapGrid = fitBuildSnapGrid(model);
+  const grid = model.snapGrid;
+  const points = model.points;
+  const reach = PALETTE_FIT_SNAP;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] === 0) continue;
+    const red = data[i];
+    const green = data[i + 1];
+    const blue = data[i + 2];
+    const candidates = grid[((red >> 4) << 8) | ((green >> 4) << 4) | (blue >> 4)];
+    if (!candidates) continue;
+    for (let position = 0; position < candidates.length; position++) {
+      const point = points[candidates[position]];
+      if (Math.abs(red - point[0]) <= reach && Math.abs(green - point[1]) <= reach && Math.abs(blue - point[2]) <= reach) {
+        data[i] = point[0];
+        data[i + 1] = point[1];
+        data[i + 2] = point[2];
+        break;
+      }
+    }
+  }
+}
+
+function fitBuildLut(model, range, strength, solid) {
+  const size = PALETTE_FIT_LUT_SIZE;
+  const lut = new Float32Array(size * size * size * 3);
+  const out = [0, 0, 0];
+  const step = 255 / (size - 1);
+  let index = 0;
+  for (let blueStep = 0; blueStep < size; blueStep++) {
+    const blue = blueStep * step;
+    for (let greenStep = 0; greenStep < size; greenStep++) {
+      const green = greenStep * step;
+      for (let redStep = 0; redStep < size; redStep++) {
+        const red = redStep * step;
+        fitColour(model, red, green, blue, range, strength, solid, out);
+        lut[index++] = out[0];
+        lut[index++] = out[1];
+        lut[index++] = out[2];
+      }
+    }
+  }
+  return lut;
+}
+
+/* The lightness range of the picture: the 0.5% and 99.5% points, so that a
+   few stray pixels do not decide how much the whole picture is squeezed. */
+function fitImageRange(data) {
+  if (!paletteFitLinearTable) {
+    paletteFitLinearTable = new Float32Array(256);
+    for (let value = 0; value < 256; value++) paletteFitLinearTable[value] = fitSrgbToLinear(value);
+  }
+  const linear = paletteFitLinearTable;
+  const bins = 512;
+  const histogram = new Uint32Array(bins);
+  const pixelCount = data.length / 4;
+  // a quarter of a million samples are plenty for two percentiles
+  const stride = Math.max(1, Math.floor(pixelCount / 250000));
+  let total = 0;
+  for (let pixel = 0; pixel < pixelCount; pixel += stride) {
+    const i = pixel * 4;
+    if (data[i + 3] < 128) continue;
+    const r = linear[data[i]];
+    const g = linear[data[i + 1]];
+    const b = linear[data[i + 2]];
+    const lightness =
+      0.2104542553 * Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) +
+      0.793617785 * Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) -
+      0.0040720468 * Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    histogram[Math.max(0, Math.min(bins - 1, Math.floor(lightness * bins)))]++;
+    total++;
+  }
+  if (total === 0) return [0, 1];
+  const edge = total * 0.005;
+  let low = 0;
+  let high = bins - 1;
+  let seen = 0;
+  for (let bin = 0; bin < bins; bin++) {
+    seen += histogram[bin];
+    if (seen > edge) {
+      low = bin;
+      break;
+    }
+  }
+  seen = 0;
+  for (let bin = bins - 1; bin >= 0; bin--) {
+    seen += histogram[bin];
+    if (seen > edge) {
+      high = bin;
+      break;
+    }
+  }
+  return [low / bins, (high + 1) / bins];
+}
+
+/* Runs every opaque pixel through the lookup table (trilinear). */
+function fitApplyLut(data, lut) {
+  const size = PALETTE_FIT_LUT_SIZE;
+  const last = size - 1;
+  const scale = last / 255;
+  const strideGreen = size * 3;
+  const strideBlue = size * size * 3;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] === 0) continue;
+    const red = data[i] * scale;
+    const green = data[i + 1] * scale;
+    const blue = data[i + 2] * scale;
+    const redCell = red >= last ? last - 1 : red | 0;
+    const greenCell = green >= last ? last - 1 : green | 0;
+    const blueCell = blue >= last ? last - 1 : blue | 0;
+    const fr = red - redCell;
+    const fg = green - greenCell;
+    const fb = blue - blueCell;
+    const base = redCell * 3 + greenCell * strideGreen + blueCell * strideBlue;
+    for (let channel = 0; channel < 3; channel++) {
+      const c000 = lut[base + channel];
+      const c100 = lut[base + 3 + channel];
+      const c010 = lut[base + strideGreen + channel];
+      const c110 = lut[base + strideGreen + 3 + channel];
+      const c001 = lut[base + strideBlue + channel];
+      const c101 = lut[base + strideBlue + 3 + channel];
+      const c011 = lut[base + strideBlue + strideGreen + channel];
+      const c111 = lut[base + strideBlue + strideGreen + 3 + channel];
+      const front = (c000 + (c100 - c000) * fr) * (1 - fg) + (c010 + (c110 - c010) * fr) * fg;
+      const back = (c001 + (c101 - c001) * fr) * (1 - fg) + (c011 + (c111 - c011) * fr) * fg;
+      data[i + channel] = front + (back - front) * fb; // the clamped array rounds
+    }
+  }
+}
+
+/* Evens out differences the palette cannot show. Two pixels are averaged
+   when their colours are closer than a share of the palette spacing, so a
+   palette with few colours smooths more than a palette with many. */
+function fitSmooth(data, width, height, amount, spacing) {
+  const sigma = Math.max(3, Math.min(32, spacing * 0.4)) * amount;
+  const tableSize = 1024;
+  const tableScale = (tableSize - 1) / (3 * 255 * 255);
+  /* The range weights by squared colour distance; the far end is zero. */
+  const rangeLimit = Math.min(3 * 255 * 255, 9 * 2 * sigma * sigma);
+  const rangeTable = new Float32Array(tableSize);
+  for (let index = 0; index < tableSize; index++) {
+    const distance = index / tableScale;
+    rangeTable[index] = distance > rangeLimit ? 0 : Math.exp(-distance / (2 * sigma * sigma));
+  }
+  const radius = 2;
+  const spatial = [];
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      spatial.push(Math.exp(-(dx * dx + dy * dy) / (2 * 1.5 * 1.5)));
+    }
+  }
+  const original = new Uint8ClampedArray(data);
+  for (let y = 0; y < height; y++) {
+    const yLow = Math.max(0, y - radius);
+    const yHigh = Math.min(height - 1, y + radius);
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (original[i + 3] < 128) continue;
+      const red = original[i];
+      const green = original[i + 1];
+      const blue = original[i + 2];
+      const xLow = Math.max(0, x - radius);
+      const xHigh = Math.min(width - 1, x + radius);
+      let sumRed = 0;
+      let sumGreen = 0;
+      let sumBlue = 0;
+      let sumWeight = 0;
+      for (let ny = yLow; ny <= yHigh; ny++) {
+        const spatialRow = (ny - y + radius) * (2 * radius + 1) + radius - x;
+        let j = (ny * width + xLow) * 4;
+        for (let nx = xLow; nx <= xHigh; nx++, j += 4) {
+          if (original[j + 3] < 128) continue;
+          const dr = original[j] - red;
+          const dg = original[j + 1] - green;
+          const db = original[j + 2] - blue;
+          const weight = spatial[spatialRow + nx] * rangeTable[((dr * dr + dg * dg + db * db) * tableScale) | 0];
+          sumRed += original[j] * weight;
+          sumGreen += original[j + 1] * weight;
+          sumBlue += original[j + 2] * weight;
+          sumWeight += weight;
+        }
+      }
+      if (sumWeight > 0) {
+        data[i] = sumRed / sumWeight;
+        data[i + 1] = sumGreen / sumWeight;
+        data[i + 2] = sumBlue / sumWeight;
+      }
+    }
+  }
+}
+
+/* A box blur of one channel, run three times it is close to a Gaussian. */
+function fitBoxBlur(source, target, width, height, radius) {
+  const scratch = new Float32Array(source.length);
+  const window = 2 * radius + 1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let sum = 0;
+    for (let offset = -radius; offset <= radius; offset++) {
+      sum += source[row + Math.max(0, Math.min(width - 1, offset))];
+    }
+    for (let x = 0; x < width; x++) {
+      scratch[row + x] = sum / window;
+      sum += source[row + Math.min(width - 1, x + radius + 1)] - source[row + Math.max(0, x - radius)];
+    }
+  }
+  for (let x = 0; x < width; x++) {
+    let sum = 0;
+    for (let offset = -radius; offset <= radius; offset++) {
+      sum += scratch[Math.max(0, Math.min(height - 1, offset)) * width + x];
+    }
+    for (let y = 0; y < height; y++) {
+      target[y * width + x] = sum / window;
+      sum += scratch[Math.min(height - 1, y + radius + 1) * width + x] - scratch[Math.max(0, y - radius) * width + x];
+    }
+  }
+}
+
+/* Raises the local contrast of the brightness: a fine pass for edges and a
+   wide, gentle pass for shapes. Small differences are left alone so that
+   noise is not sharpened along with the detail. */
+function fitDetail(data, width, height, amount) {
+  const pixelCount = width * height;
+  const luma = new Float32Array(pixelCount);
+  for (let pixel = 0; pixel < pixelCount; pixel++) {
+    const i = pixel * 4;
+    luma[pixel] = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+  }
+  const fine = new Float32Array(pixelCount);
+  fitBoxBlur(luma, fine, width, height, 1);
+  fitBoxBlur(fine, fine, width, height, 1);
+  const wide = new Float32Array(pixelCount);
+  const wideRadius = Math.max(3, Math.round(Math.min(width, height) / 96));
+  fitBoxBlur(luma, wide, width, height, wideRadius);
+  fitBoxBlur(wide, wide, width, height, wideRadius);
+  fitBoxBlur(wide, wide, width, height, wideRadius);
+  const fineGain = 1.1 * amount;
+  const wideGain = 0.35 * amount;
+  for (let pixel = 0; pixel < pixelCount; pixel++) {
+    const i = pixel * 4;
+    if (data[i + 3] < 128) continue;
+    const edge = luma[pixel] - fine[pixel];
+    const shape = luma[pixel] - wide[pixel];
+    // coring: a difference of a level or two is noise, not detail
+    const cored = (edge * Math.abs(edge)) / (Math.abs(edge) + 3);
+    let boost = cored * fineGain + shape * wideGain;
+    // a halo wider than this is worse than the softness it replaces
+    boost = Math.max(-48, Math.min(48, boost));
+    data[i] += boost;
+    data[i + 1] += boost;
+    data[i + 2] += boost;
+  }
+}
+
+/* The preprocessing step itself. Runs on the source picture before the
+   cleanup filters and the dithering. */
+function paletteFitApply() {
+  if (!optionValue_paletteFit_enabled) return;
+  if (flatToneList.length === 0) return;
+  if (!paletteFitModel) {
+    paletteFitModel = fitBuildModel();
+    paletteFitLut = null;
+  }
+  const model = paletteFitModel;
+  if (!model) return;
+  const data = canvasImageData.data;
+  const width = optionValue_mapSize_x * 128;
+  const height = optionValue_mapSize_y * 128;
+  if (data.length !== width * height * 4) return;
+
+  const smooth = Math.max(0, Math.min(100, optionValue_paletteFit_smooth)) / 100;
+  const detail = Math.max(0, Math.min(100, optionValue_paletteFit_detail)) / 100;
+  const strength = Math.max(0, Math.min(100, optionValue_paletteFit_strength)) / 100;
+  const solid = Math.max(0, Math.min(100, optionValue_paletteFit_solid)) / 100;
+  // smooth first, so that the detail pass does not sharpen the noise
+  if (smooth > 0) fitSmooth(data, width, height, smooth, model.spacing);
+  if (detail > 0) fitDetail(data, width, height, detail);
+  if (strength > 0 || solid > 0) {
+    /* After the detail pass, so that its overshoot is fitted as well. */
+    const range = strength > 0 ? fitImageRange(data) : [0, 1];
+    const key = strength + "|" + solid + "|" + range[0] + "|" + range[1];
+    if (!paletteFitLut || paletteFitLutKey !== key) {
+      paletteFitLut = fitBuildLut(model, range, strength, solid);
+      paletteFitLutKey = key;
+    }
+    fitApplyLut(data, paletteFitLut);
+    if (solid > 0) fitSnap(data, model);
+  }
+}
+
+
+/* ==========================================================================
+   Background clean-up: no dither noise in the background.
+
+   Error diffusion does not stop at the edge of an object. The error it
+   has collected inside the object runs on into the background and comes
+   out there as single blocks of another colour, mostly close to the
+   object. The soft rim around an object (anti-aliasing, sharpening) is
+   dithered as well and adds a halo of its own.
+
+   Here the background is found and treated differently:
+     - a block of the background that is close to a colour of the palette
+       simply gets that colour. It takes no error from its neighbours and
+       passes none on, so nothing can be scattered over it;
+     - a block of the background that lies between two colours (the
+       middle of a gradient) is still dithered: turning that into one
+       colour would change the picture, not clean it. The slider sets how
+       close "close" is; at 100 the whole background is free of dithering;
+     - the few blocks of an object right next to the background get their
+       nearest colour too, which removes the halo.
+   Everything else — the object itself, its shading, skin — is dithered as
+   before.
+
+   How the background is found:
+     1. from the top and the upper part of the sides of the map inwards,
+        over blocks whose colour changes gently; the outline of an object
+        stops this. (The bottom and the lower part of the sides are left
+        out: in a portrait that is where the body and the shoulders are.)
+        The areas found this way are put together by colour, and the
+        one family of colours that takes up most of that edge — the
+        corners above all — is the background. Hair or an arm that
+        reaches the edge is not;
+     2. the colours that are common in those areas are the colours of the
+        background;
+     3. the background is every area of those colours that reaches that
+        part of the edge of the map, or is large. Small spots of a background
+        colour inside an object — an eye, a button — are left alone, and
+        so is everything of the colour of skin.
+   ========================================================================== */
+
+var optionValue_dithering_background = 0;
+/* Colours of the palette used by the clean-up; backgroundBuildMask() fills it. */
+var backgroundEntries = [];
+
+var BACKGROUND_STEP = 10; // the largest change between two neighbouring blocks of the background
+var BACKGROUND_SOFT_EDGE = 20; // the largest change over four blocks in a row: more is a soft edge
+var BACKGROUND_COMMON_SHARE = 0.004; // a colour this common in the area at the edges is a background colour
+var BACKGROUND_POCKET_SHARE = 0.003; // an area of background colour this large (share of the map) is background anywhere
+var BACKGROUND_MIN_SHARE = 0.01; // less area than this at the edges: there is no background to speak of
+var BACKGROUND_SIDE_SHARE = 0.67; // how far down the sides of the map the background is looked for
+var BACKGROUND_EDGE_SHARE = 0.3; // the background takes up at least this much of that edge
+var BACKGROUND_FAMILY = 40; // areas whose average colours are this close are the same background
+
+/* Skin, of any darkness, and the peach tones of drawn characters. A small
+   palette makes the colour of a face out of a few blocks sprinkled over
+   another colour — exactly what this clean-up removes. So a block of a
+   skin colour is never treated as background, even where the background
+   itself is beige or pink: that background is then simply not cleaned. */
+function backgroundIsSkin(red, green, blue) {
+  if (red <= 60) return false;
+  const cb = 128 - 0.168736 * red - 0.331264 * green + 0.5 * blue;
+  const cr = 128 + 0.5 * red - 0.418688 * green - 0.081312 * blue;
+  return cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
+}
+
+/* The neighbour of a block on one of its four sides, or -1 at the edge. */
+function backgroundNeighbour(pixel, side, width, count) {
+  if (side === 0) return pixel % width === 0 ? -1 : pixel - 1;
+  if (side === 1) return pixel % width === width - 1 ? -1 : pixel + 1;
+  if (side === 2) return pixel < width ? -1 : pixel - width;
+  return pixel + width >= count ? -1 : pixel + width;
+}
+
+/* Returns, for every block of the map, 0 or the number (from 1) of the
+   colour in backgroundEntries that the block gets without dithering.
+   Returns null if there is nothing to clean. */
+function backgroundBuildMask() {
+  backgroundEntries = [];
+  const amount = Math.max(0, Math.min(100, optionValue_dithering_background || 0));
+  if (amount <= 0 || optionValue_dithering === DitherMethods.None.uniqueId) return null;
+  if (flatToneList.length === 0) return null;
+  const data = canvasImageData.data;
+  const width = optionValue_mapSize_x * 128;
+  const height = optionValue_mapSize_y * 128;
+  const count = width * height;
+  const queue = new Int32Array(count);
+
+  /* 1. The areas at the edge: from the top and the upper part of the
+     sides inwards over gentle changes of colour. Each area is followed on
+     its own and gets a score for how much of that edge it takes up. The
+     corners count for more than the middle of the top: hair reaches the
+     top in the middle, the background fills the corners.
+     Blocks of an area are remembered in `area` (its number from 1). */
+  const area = new Uint16Array(count);
+  const sideRows = Math.max(1, Math.round(height * BACKGROUND_SIDE_SHARE));
+  const areas = []; // { score, size, red, green, blue } — the colour is the average
+  let head = 0;
+  let tail = 0;
+  const follow = (start) => {
+    if (area[start] !== 0 || data[start * 4 + 3] < 128 || areas.length >= 65000) return;
+    const number = areas.length + 1;
+    head = 0;
+    tail = 0;
+    area[start] = number;
+    queue[tail++] = start;
+    let score = 0;
+    let red = 0;
+    let green = 0;
+    let blue = 0;
+    while (head < tail) {
+      const pixel = queue[head++];
+      const i = pixel * 4;
+      const x = pixel % width;
+      red += data[i];
+      green += data[i + 1];
+      blue += data[i + 2];
+      if (pixel < width) {
+        score += 0.25 + 0.75 * Math.abs((2 * x) / (width - 1 || 1) - 1);
+      } else if ((x === 0 || x === width - 1) && pixel < sideRows * width) {
+        score += 1 - (0.75 * Math.floor(pixel / width)) / sideRows;
+      }
+      for (let side = 0; side < 4; side++) {
+        const next = backgroundNeighbour(pixel, side, width, count);
+        if (next < 0 || area[next] !== 0) continue;
+        const j = next * 4;
+        if (
+          data[j + 3] < 128 ||
+          Math.abs(data[j] - data[i]) > BACKGROUND_STEP ||
+          Math.abs(data[j + 1] - data[i + 1]) > BACKGROUND_STEP ||
+          Math.abs(data[j + 2] - data[i + 2]) > BACKGROUND_STEP
+        ) {
+          continue;
+        }
+        /* The edge of an object in a photo is soft: no single step is
+           large, but over a few blocks the colour changes a lot. So the
+           block before this one and the block after the next are compared
+           as well. */
+        const behind = backgroundNeighbour(pixel, side ^ 1, width, count);
+        const ahead = backgroundNeighbour(next, side, width, count);
+        const from = (behind < 0 ? pixel : behind) * 4;
+        const to = (ahead < 0 ? next : ahead) * 4;
+        if (
+          Math.abs(data[to] - data[from]) > BACKGROUND_SOFT_EDGE ||
+          Math.abs(data[to + 1] - data[from + 1]) > BACKGROUND_SOFT_EDGE ||
+          Math.abs(data[to + 2] - data[from + 2]) > BACKGROUND_SOFT_EDGE
+        ) {
+          continue;
+        }
+        area[next] = number;
+        queue[tail++] = next;
+      }
+    }
+    areas.push({ score, size: tail, red: red / tail, green: green / tail, blue: blue / tail });
+  };
+  for (let x = 0; x < width; x++) follow(x);
+  for (let y = 0; y < sideRows; y++) {
+    follow(y * width);
+    follow(y * width + width - 1);
+  }
+  if (areas.length === 0) return null;
+
+  /* The background is ONE family of colours: the areas are put together
+     by colour, and the family with the highest score is the background.
+     Anything else that reaches the edge — hair, an arm, a second colour of
+     a poster — is left alone. Cleaning too little is harmless; cleaning a
+     part of the subject is not. */
+  let totalScore = 0;
+  for (const entry of areas) totalScore += entry.score;
+  let best = null;
+  let bestScore = 0;
+  for (const entry of areas) {
+    /* Small areas cannot start a family: this loop would take too long. */
+    if (entry.score < totalScore * 0.02) continue;
+    let family = 0;
+    for (const other of areas) {
+      if (
+        Math.abs(other.red - entry.red) <= BACKGROUND_FAMILY &&
+        Math.abs(other.green - entry.green) <= BACKGROUND_FAMILY &&
+        Math.abs(other.blue - entry.blue) <= BACKGROUND_FAMILY
+      ) {
+        family += other.score;
+      }
+    }
+    if (family > bestScore) {
+      bestScore = family;
+      best = entry;
+    }
+  }
+  if (!best || bestScore < totalScore * BACKGROUND_EDGE_SHARE) return null;
+  const inFamily = new Uint8Array(areas.length + 1);
+  let edgeArea = 0;
+  for (let index = 0; index < areas.length; index++) {
+    const other = areas[index];
+    if (
+      Math.abs(other.red - best.red) <= BACKGROUND_FAMILY &&
+      Math.abs(other.green - best.green) <= BACKGROUND_FAMILY &&
+      Math.abs(other.blue - best.blue) <= BACKGROUND_FAMILY
+    ) {
+      inFamily[index + 1] = 1;
+      edgeArea += other.size;
+    }
+  }
+  if (edgeArea < count * BACKGROUND_MIN_SHARE) return null;
+
+  /* 2. The colours of the background: the common ones of those areas. A
+     colour is a cell of 8 levels a side. Skin is never background: see
+     backgroundIsSkin. */
+  const cells = new Uint32Array(32768);
+  for (let pixel = 0; pixel < count; pixel++) {
+    if (!inFamily[area[pixel]]) continue;
+    const i = pixel * 4;
+    cells[((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3)] += 1;
+  }
+  const state = new Uint8Array(count);
+
+  /* The colours of the background are the common ones of those areas.
+     The cells around a common one count as well, so a little noise does
+     not matter. */
+  const common = Math.max(4, edgeArea * BACKGROUND_COMMON_SHARE);
+  const isBackgroundColour = new Uint8Array(32768);
+  for (let cell = 0; cell < 32768; cell++) {
+    if (cells[cell] < common) continue;
+    const red = cell >> 10;
+    const green = (cell >> 5) & 31;
+    const blue = cell & 31;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dg = -1; dg <= 1; dg++) {
+        for (let db = -1; db <= 1; db++) {
+          const r = red + dr;
+          const g = green + dg;
+          const b = blue + db;
+          if (r < 0 || g < 0 || b < 0 || r > 31 || g > 31 || b > 31) continue;
+          isBackgroundColour[(r << 10) | (g << 5) | b] = 1;
+        }
+      }
+    }
+  }
+
+  /* 3. The background: areas of those colours that reach the top or a
+     side of the map, or are large.
+       state 2: has a background colour, not looked at yet
+       state 3: background          state 4: too small, not background */
+  for (let pixel = 0; pixel < count; pixel++) {
+    const i = pixel * 4;
+    state[pixel] =
+      data[i + 3] >= 128 &&
+      isBackgroundColour[((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3)] &&
+      !backgroundIsSkin(data[i], data[i + 1], data[i + 2])
+        ? 2
+        : 0;
+  }
+  const pocketArea = Math.max(150, count * BACKGROUND_POCKET_SHARE);
+  let anyBackground = false;
+  for (let start = 0; start < count; start++) {
+    if (state[start] !== 2) continue;
+    head = 0;
+    tail = 0;
+    state[start] = 4;
+    queue[tail++] = start;
+    let reachesEdge = false;
+    while (head < tail) {
+      const pixel = queue[head++];
+      const x = pixel % width;
+      if (pixel < width || ((x === 0 || x === width - 1) && pixel < sideRows * width)) reachesEdge = true;
+      for (let side = 0; side < 4; side++) {
+        const next = backgroundNeighbour(pixel, side, width, count);
+        if (next < 0 || state[next] !== 2) continue;
+        state[next] = 4;
+        queue[tail++] = next;
+      }
+    }
+    if (!reachesEdge && tail < pocketArea) continue;
+    for (let index = 0; index < tail; index++) state[queue[index]] = 3;
+    anyBackground = true;
+  }
+  if (!anyBackground) return null;
+
+  /* 4. The rim: blocks of an object within a few steps of the background.
+     rim[pixel] is that number of steps, 0 further away. */
+  const rimWidth = 1 + Math.round(amount / 50);
+  const rim = new Uint8Array(count);
+  head = 0;
+  tail = 0;
+  for (let pixel = 0; pixel < count; pixel++) {
+    if (state[pixel] === 3) queue[tail++] = pixel;
+  }
+  while (head < tail) {
+    const pixel = queue[head++];
+    const steps = rim[pixel];
+    if (steps >= rimWidth) continue;
+    for (let side = 0; side < 4; side++) {
+      const next = backgroundNeighbour(pixel, side, width, count);
+      if (next < 0 || state[next] === 3 || rim[next] !== 0 || data[next * 4 + 3] < 128) continue;
+      if (backgroundIsSkin(data[next * 4], data[next * 4 + 1], data[next * 4 + 2])) continue;
+      rim[next] = steps + 1;
+      queue[tail++] = next;
+    }
+  }
+
+  /* 5. The colour of every cleaned block. How close a block of the
+     background is to a colour of the palette is measured against the
+     distance from that colour to its nearest neighbour in the palette:
+     0 is the colour itself, 0.5 to 0.6 is about half-way to the next
+     one. A background that is four fifths one colour with blocks of
+     another sprinkled over it sits at about 0.35, so the middle of the
+     slider already makes it solid. */
+  const spacing = new Map();
+  const spacingOf = (entry) => {
+    const key = entry.colourSetId + "|" + entry.tone;
+    let value = spacing.get(key);
+    if (value !== undefined) return value;
+    const rgb = colourSetIdAndToneToRGB(entry.colourSetId, entry.tone);
+    let nearest = Infinity;
+    for (let index = 0; index < flatToneList.length; index++) {
+      const other = flatToneList[index].rgb;
+      const distance = Math.hypot(other[0] - rgb[0], other[1] - rgb[1], other[2] - rgb[2]);
+      if (distance > 0 && distance < nearest) nearest = distance;
+    }
+    value = nearest === Infinity ? 0 : nearest;
+    spacing.set(key, value);
+    return value;
+  };
+  const tolerance = amount >= 100 ? Infinity : amount / 100;
+  const mask = new Uint16Array(count);
+  const numbers = new Map();
+  let any = false;
+  for (let pixel = 0; pixel < count; pixel++) {
+    const background = state[pixel] === 3;
+    if (!background && rim[pixel] === 0) continue;
+    const i = pixel * 4;
+    const closest = findClosestColourSetIdAndToneAndRGBTo([data[i], data[i + 1], data[i + 2]]);
+    if (background && tolerance !== Infinity) {
+      const rgb = colourSetIdAndToneToRGB(closest.colourSetId, closest.tone);
+      const distance = Math.hypot(data[i] - rgb[0], data[i + 1] - rgb[1], data[i + 2] - rgb[2]);
+      /* Between two colours: this block keeps its dithering. */
+      if (distance > tolerance * spacingOf(closest)) continue;
+    }
+    const key = closest.colourSetId + "|" + closest.tone;
+    let number = numbers.get(key);
+    if (number === undefined) {
+      backgroundEntries.push(closest);
+      number = backgroundEntries.length;
+      numbers.set(key, number);
+    }
+    mask[pixel] = number;
+    any = true;
+  }
+  return any ? mask : null;
+}
 
 function cleanupClamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -2566,6 +3937,9 @@ function recomputeSupportBlockCounts() {
 }
 
 function getMapartImageDataAndMaterials() {
+  /* Preprocessing comes first: the cleanup, the masks and the dithering all
+     see the fitted picture. */
+  paletteFitApply();
   if (hasMaskEdits) sourceImageData = new Uint8ClampedArray(canvasImageData.data);
   cleanupProtectionMask = null;
   if (hasPixelEdits) {
@@ -2580,6 +3954,7 @@ function getMapartImageDataAndMaterials() {
     }
   }
   const edgeMask = cleanupApply();
+  const backgroundMask = backgroundBuildMask();
   /* Точность квантования считается здесь: картинка уже очищена, но ещё не
      перекрашена дизерингом. */
   countExactPalettePixels();
@@ -2736,7 +4111,16 @@ function getMapartImageDataAndMaterials() {
         canvasImageData.data[indexA] = 255; // full opacity
       }
       const oldPixel = [canvasImageData.data[indexR], canvasImageData.data[indexG], canvasImageData.data[indexB]];
-      if (edgeMask && edgeMask[i / 4] && chosenDitherMethod.uniqueId !== DitherMethods.None.uniqueId) {
+      if (backgroundMask && backgroundMask[i / 4]) {
+        /* A cleaned block of the background: the colour chosen for it
+           beforehand, whatever error the neighbours have passed on, and
+           no error of its own. */
+        closestColourSetIdAndTone = backgroundEntries[backgroundMask[i / 4] - 1];
+        const closestColour = colourSetIdAndToneToRGB(closestColourSetIdAndTone.colourSetId, closestColourSetIdAndTone.tone);
+        canvasImageData.data[indexR] = closestColour[0];
+        canvasImageData.data[indexG] = closestColour[1];
+        canvasImageData.data[indexB] = closestColour[2];
+      } else if (edgeMask && edgeMask[i / 4] && chosenDitherMethod.uniqueId !== DitherMethods.None.uniqueId) {
         closestColourSetIdAndTone = findClosestColourSetIdAndToneAndRGBTo(oldPixel);
         const closestColour = colourSetIdAndToneToRGB(closestColourSetIdAndTone.colourSetId, closestColourSetIdAndTone.tone);
         canvasImageData.data[indexR] = closestColour[0];
@@ -3097,6 +4481,14 @@ function renderPixels(body, requestId) {
   optionValue_paletteStrategy = body.optionValue_paletteStrategy || "all";
   optionValue_maxTones = body.optionValue_maxTones || 0;
   optionValue_dithering_rotation = body.optionValue_dithering_rotation || 0;
+  optionValue_paletteFit_enabled = body.optionValue_paletteFit_enabled === true;
+  optionValue_paletteFit_strength =
+    body.optionValue_paletteFit_strength === undefined ? 100 : body.optionValue_paletteFit_strength;
+  optionValue_paletteFit_smooth = body.optionValue_paletteFit_smooth || 0;
+  optionValue_paletteFit_detail = body.optionValue_paletteFit_detail || 0;
+  optionValue_dithering_background = body.optionValue_dithering_background || 0;
+  optionValue_paletteFit_solid = body.optionValue_paletteFit_solid || 0;
+
   pixelEdits = body.pixelEdits || {};
   sourceImageData = null;
 
@@ -3119,6 +4511,9 @@ function renderPixels(body, requestId) {
     /* Лестница яркости строится из того же списка тонов, поэтому она
        меняется вместе с ним. */
     buildLumaLadder();
+    /* The hull of the palette fit belongs to the tone set as well. */
+    paletteFitModel = null;
+    paletteFitLut = null;
     colourCache.clear();
     colourCache2.clear();
     colourCache2Improved.clear();

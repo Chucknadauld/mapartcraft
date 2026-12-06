@@ -4,6 +4,7 @@ import { STYLE_PRESETS } from "../../presets/stylePresets";
 import { attachWheel, wheelValue } from "./wheelValue";
 
 import "./studioPanel.css";
+import OptionTools from "./optionTools";
 
 class StudioPanel extends Component {
   ditherStrengthRef = React.createRef();
@@ -57,6 +58,8 @@ class StudioPanel extends Component {
       optionValue_dithering,
       optionValue_dithering_strength,
       onOptionChange_dithering_strength,
+      auto,
+      getLocaleString,
       detectedPixelScale,
       sessionStatus,
       sessionError,
@@ -155,10 +158,19 @@ class StudioPanel extends Component {
             })}
           </div>
           <div className={`studioDitherStrength${ditheringDisabled ? " studioDitherStrength_disabled" : ""}`}>
-            <label htmlFor="studioDitherStrength">
-              <span>{this.t("STUDIO/DITHER-STRENGTH", "Dither strength")}</span>
-              <b>{optionValue_dithering_strength}%</b>
-            </label>
+            <div className="studioDitherHeader">
+              <label htmlFor="studioDitherStrength">
+                <span>{this.t("STUDIO/DITHER-STRENGTH", "Dither strength")}</span>
+                <b>{optionValue_dithering_strength}%</b>
+              </label>
+              <OptionTools
+                optionKey="optionValue_dithering_strength"
+                auto={auto}
+                value={optionValue_dithering_strength}
+                getLocaleString={getLocaleString}
+                showValue
+              />
+            </div>
             <input
               ref={this.ditherStrengthRef}
               id="studioDitherStrength"
@@ -185,6 +197,7 @@ class StudioPanel extends Component {
                 <option value="lanczos">{this.t("STUDIO/RESIZE-LANCZOS", "High quality (Lanczos)")}</option>
               </select>
             </label>
+            <OptionTools optionKey="optionValue_resizeMethod" auto={auto} value={optionValue_resizeMethod} getLocaleString={getLocaleString} />
             <label className="studioCheck">
               <input
                 type="checkbox"

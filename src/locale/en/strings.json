@@ -139,11 +139,30 @@
     "SCALE-MINUS-TT": "Make preview smaller",
     "SCALE-PLUS-TT": "Make preview bigger",
     "COMPARE": "Before/after",
-    "COMPARE-TT": "Hold to see the picture before the cleanup filters",
+    "COMPARE-TT": "Click to switch between the map as it is now and the picture chosen on the right. Hold to peek.",
     "SCALE-1TO1-TT": "1 map pixel = 1 screen pixel",
     "SCALE-PIXEL-N": "pixel x{n}",
     "SCALE-PIXEL-1TO1": "pixel 1:1",
-    "SCALE-SMOOTH": "smooth"
+    "SCALE-SMOOTH": "smooth",
+    "FIT": "Fit",
+    "FIT-TT": "Zoom so the whole map is visible",
+    "ZOOM-TT": "Ctrl/⌘ + mouse wheel over the map also zooms",
+    "FULLSCREEN": "Full screen",
+    "FULLSCREEN-EXIT": "Exit full screen",
+    "FULLSCREEN-TT": "Show the map on the whole screen. Esc leaves.",
+    "COMPARE-ORIGINAL": "Original image",
+    "COMPARE-TARGET-TT": "What the Before/after button shows",
+    "COMPARE-SHOWING": "Showing: {name}",
+    "CHECKPOINT": "Checkpoint",
+    "CHECKPOINT-ADD": "+ Checkpoint",
+    "CHECKPOINT-ADD-TT": "Remember how the map looks now and the settings that made it, to compare with it or go back to it later",
+    "CHECKPOINT-DELETE-TT": "Delete the chosen checkpoint",
+    "CHECKPOINT-SAVED": "Checkpoint {n} saved.",
+    "CHECKPOINT-DROPPED": "The oldest one was removed to save memory.",
+    "CHECKPOINT-TOO-LARGE": "This map is too large to keep a checkpoint.",
+    "CHECKPOINT-RESTORE": "Restore",
+    "CHECKPOINT-RESTORE-TT": "Put the settings, blocks and pixel edits back to what they were when this checkpoint was made",
+    "CHECKPOINT-RESTORED": "Settings of checkpoint {n} restored."
   },
   "MAP-SETTINGS": {
     "TITLE": "Settings",
@@ -253,7 +272,9 @@
       "ROTATION": "Pattern rotation",
       "ROTATION-TT": "Rotates the dithering pattern. The pattern is sampled with interpolation, so a rotated pattern is softer than a straight one.",
       "BLUE-NOISE-PALETTE": "Blue noise (palette)",
-      "LUMA-CHROMA": "Luma and chroma"
+      "LUMA-CHROMA": "Luma and chroma",
+      "BACKGROUND": "Clean background",
+      "BACKGROUND-TT": "Removes dither noise from the background: the single blocks that dithering scatters over it, most of all around what is in front of it. Background close to a colour of the palette becomes that colour; a gradient keeps its dithering in the middle. The value is how close counts as close — at 100 the whole background is free of dithering. The subject is not touched, and neither is anything of the colour of skin. 0 switches it off."
     },
     "PREPROCESSING": {
       "TITLE": "Image preprocessing",
@@ -273,6 +294,19 @@
         "SMOOTH": "On (smooth)"
       },
       "BACKGROUND-COLOUR": "Colour"
+    },
+    "PALETTE-FIT": {
+      "TITLE": "Fit to palette",
+      "ENABLE": "Fit the image to the palette",
+      "ENABLE-TT": "Moves the picture into the range of colours the selected blocks can actually show, before any dithering. Highlights and shadows are squeezed between the lightest and the darkest block, and colours that no mix of blocks can reach are pulled back in. Made for small palettes such as the 16 flat carpets.",
+      "STRENGTH": "Fit strength",
+      "STRENGTH-TT": "How far the tones and colours are moved into the range of the palette. At 100% every colour is within reach of the palette, so the dithering no longer smears colours it cannot show.",
+      "SOLID": "Solid areas",
+      "SOLID-TT": "Pulls every colour towards the block it looks most like. Areas that are nearly one block become exactly that block and need no dithering. Higher values give a cleaner, more poster-like picture.",
+      "SMOOTH": "Smooth flat areas",
+      "SMOOTH-TT": "Evens out grain and noise that is finer than the step between two palette colours, and keeps the edges. Less speckle in skin, sky and backgrounds.",
+      "DETAIL": "Detail",
+      "DETAIL-TT": "Raises the local contrast so that eyes, hair and edges survive the coarse palette."
     },
     "EXTRAS": {
       "TITLE": "Extras",
@@ -514,5 +548,24 @@
       "NO-FILE": "There is no file to open.",
       "CANNOT-READ-FILE": "Could not read the file."
     }
+  },
+  "AUTO": {
+    "ALL": "Auto-adjust all",
+    "ALL-TT": "Set every setting that changes the look of the map to what should suit this picture and palette best. Map size, version and blocks are not touched.",
+    "PERSON": "Person / character",
+    "PERSON-TT": "Switch on for people and drawn characters. Auto then looks after skin: more smoothing, a gentler pull to solid colours and enough dithering to keep the colour of a face.",
+    "RESET-ALL": "Reset look",
+    "RESET-ALL-TT": "Put the look settings back to the values they start with. Map size, version and blocks are not touched.",
+    "ONE-TT": "Auto",
+    "RESET-TT": "Reset to the default",
+    "ON": "on",
+    "OFF": "off",
+    "SUMMARY": "Picture: {kind} · palette: {tones} tones",
+    "KIND-PHOTO": "photo",
+    "KIND-ILLUSTRATION": "drawing",
+    "KIND-PIXELART": "pixel art",
+    "DEFAULTS": "Restore defaults",
+    "DEFAULTS-TT": "Put every setting back to the value the program starts with, including the map size, staircasing and the choice of blocks. The picture stays. The map as it is now is saved as a checkpoint first.",
+    "DEFAULTS-CONFIRM": "Put every setting back to its default? This includes the map size, staircasing and the choice of blocks. The picture stays.\n\nThe map as it is now is saved as a checkpoint first: Restore next to the checkpoint brings it back."
   }
 }

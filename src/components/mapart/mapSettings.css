@@ -146,7 +146,7 @@
 }
 
 .optionField_range input[type="range"] {
-  width: 108px;
+  width: 92px;
   accent-color: var(--accent);
 }
 
@@ -337,4 +337,120 @@
 .mapSizeStepButton:focus-visible {
   outline: 2px solid var(--accent-hover);
   outline-offset: 1px;
+}
+
+/* ------------------- Auto and Reset buttons of a setting ------------------- */
+.optionTools {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.optionTool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.55em;
+  min-width: 1.55em;
+  height: 1.55em;
+  padding: 0;
+  border: 1px solid var(--border-3);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-3);
+  color: var(--text-4);
+  cursor: pointer;
+  font-family: Lato, Open Sans, Arial, sans-serif;
+  font-size: var(--fs-xs);
+  line-height: 1;
+}
+
+.optionTool:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* The setting already has the value Auto would give it. */
+.optionTool_set {
+  border-color: var(--accent-dim);
+  background-color: var(--accent-surface);
+  color: var(--accent);
+}
+
+.optionTool:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.optionField_checkbox {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.optionField_select .optionField_control select {
+  flex: 1 1 auto;
+}
+
+/* The buttons of the two settings that live in the Studio panel. */
+.studioDitherHeader {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5em;
+}
+
+.studioDitherHeader label {
+  flex: 1 1 auto;
+}
+
+/* ------------------------- Auto bar above the tabs ------------------------ */
+.settingsAutoBar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-2);
+  padding: 0.4em 0.45em;
+  border: 1px solid var(--border-inset);
+  border-radius: var(--radius-md);
+  background-color: var(--surface-1);
+}
+
+.settingsAutoButtons {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.settingsAutoButton {
+  border: 1px solid var(--text-1);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-3);
+  color: var(--text-1);
+  padding: 0.3em 0.55em;
+  cursor: pointer;
+  font-family: "kenpixel_mini_square", Lato, sans-serif;
+  font-size: var(--fs-xs);
+  line-height: 1.2;
+}
+
+.settingsAutoButton:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.settingsAutoButton.active {
+  border-color: var(--accent);
+  background-color: var(--accent-surface);
+  color: var(--accent);
+}
+
+.settingsAutoSummary {
+  color: var(--text-5);
+  font-family: Lato, Open Sans, Arial, sans-serif;
+  font-size: var(--fs-xs);
 }

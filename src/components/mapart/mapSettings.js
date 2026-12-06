@@ -112,6 +112,40 @@ class MapSettings extends Component {
             </button>
           ))}
         </div>
+        {context && context.auto ? (
+          <div className="settingsAutoBar">
+            <div className="settingsAutoButtons">
+              <button type="button" className="settingsAutoButton" onClick={context.auto.onAutoAll} title={getLocaleString("AUTO/ALL-TT")}>
+                {getLocaleString("AUTO/ALL")}
+              </button>
+              <button
+                type="button"
+                className={`settingsAutoButton${context.auto.person ? " active" : ""}`}
+                aria-pressed={!!context.auto.person}
+                onClick={context.auto.onTogglePerson}
+                title={getLocaleString("AUTO/PERSON-TT")}
+              >
+                {getLocaleString("AUTO/PERSON")}
+              </button>
+              <button type="button" className="settingsAutoButton" onClick={context.auto.onResetAll} title={getLocaleString("AUTO/RESET-ALL-TT")}>
+                {getLocaleString("AUTO/RESET-ALL")}
+              </button>
+              <button
+                type="button"
+                className="settingsAutoButton"
+                onClick={context.auto.onRestoreDefaults}
+                title={getLocaleString("AUTO/DEFAULTS-TT")}
+              >
+                {getLocaleString("AUTO/DEFAULTS")}
+              </button>
+            </div>
+            <small className="settingsAutoSummary">
+              {getLocaleString("AUTO/SUMMARY")
+                .replace("{kind}", getLocaleString(`AUTO/KIND-${String(context.auto.kind || "photo").toUpperCase()}`))
+                .replace("{tones}", String(context.auto.tones))}
+            </small>
+          </div>
+        ) : null}
         <div className="settingsTabPanel" id="settingsTabPanel" role="tabpanel" aria-labelledby={`settingsTab-${activeTab}`}>
           {activeTabDefinition.groups.map((group) =>
             this.renderGroup(group, optionValues, optionHandlers, getLocaleString, context)

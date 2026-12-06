@@ -4,6 +4,7 @@ import Tooltip from "../tooltip";
 import BufferedNumberInput from "./bufferedNumberInput/bufferedNumberInput";
 import { optionControlId } from "./optionControl";
 import { CUSTOM_FIELDS } from "./optionCustomFields";
+import OptionTools from "./optionTools";
 import { attachWheel, wheelValue } from "./wheelValue";
 
 export { optionControlId };
@@ -60,6 +61,17 @@ const OptionField = ({ option, values, handlers, getLocaleString, context }) => 
   };
 
   const describedBy = tooltip ? descriptionId : undefined;
+
+  /* Auto and Reset buttons, for the settings that have them. */
+  const tools = (
+    <OptionTools
+      optionKey={option.key}
+      auto={context ? context.auto : null}
+      value={value}
+      getLocaleString={getLocaleString}
+      showValue={option.type === "range" || option.type === "number" || option.type === "checkbox"}
+    />
+  );
 
   const renderControl = () => {
     switch (option.type) {
@@ -169,6 +181,7 @@ const OptionField = ({ option, values, handlers, getLocaleString, context }) => 
           <span>{label}</span>
           {helpMark}
         </label>
+        {tools}
         {tooltip ? (
           <span className="visuallyHidden" id={descriptionId}>
             {tooltip}
@@ -184,7 +197,10 @@ const OptionField = ({ option, values, handlers, getLocaleString, context }) => 
         <span>{label}</span>
         {helpMark}
       </label>
-      <div className="optionField_control">{renderControl()}</div>
+      <div className="optionField_control">
+        {renderControl()}
+        {tools}
+      </div>
       {tooltip ? (
         <span className="visuallyHidden" id={descriptionId}>
           {tooltip}

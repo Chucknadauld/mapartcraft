@@ -28,6 +28,11 @@
 - **Pattern rotation** from 0° to 90° for every method that uses a matrix.
 - Cleanup and improvement pass: median/bilateral/guided denoise, preserve edges, remove islands (size-only or Smart), simplify colours (RGB or perceptual Lab), adaptive dithering and edge-aware Floyd–Steinberg with serpentine order.
 - Image preprocessing: gamma and auto levels.
+- **Fit to palette** (Image tab): preprocessing that knows the selected palette, made for small palettes such as the 16 flat carpets. It bends highlights and shadows into the range between the lightest and the darkest block, and pulls colours that no mix of blocks can reach back into the palette while keeping their hue. Sliders control solid areas (less dithering), smoothing of flat areas and detail.
+- **Auto and Reset** next to every setting that changes the look of the map: `A` sets the value that should suit the picture and palette best, `↺` puts the default back. **Auto-adjust all** above the tabs does every setting at once; **Person / character** makes it look after skin; **Reset look** puts those settings back, and **Restore defaults** puts back everything, map size and blocks included (the map as it was is kept as a checkpoint). The picture is measured (light, contrast, colour, noise, drawing or photo) and the size of the palette is taken into account.
+- **Clean background** (Dithering tab): removes the dither noise from the background — the single blocks scattered over it, most of all around what is in front of it. Background close to a colour of the palette becomes that colour; the subject keeps its dithering.
+- **Map view**: zoom that changes only the map (− / + / Fit / 1:1, Ctrl/⌘ + wheel, drag to move), from a few percent to 800%; zoomed out, the map is averaged the way it blends from a distance. **Full screen** shows the preview on the whole screen.
+- **Before/after and checkpoints**: the button switches between the current map and the original picture or a checkpoint; **+ Checkpoint** remembers how the map looks now together with the settings, blocks and pixel edits that made it; **Restore** goes back to them.
 
 ### Pixel editor
 

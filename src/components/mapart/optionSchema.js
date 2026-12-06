@@ -25,8 +25,8 @@
      handler     имя обработчика в mapartController (без скобок)
      type        select | checkbox | range | number | color | custom
      valueType   event (обработчик получит DOM-событие) | value (число)
-     group       группа: output | mapdat | crop | preprocessing | colour
-                 | dithering | cleanup
+     group       группа: output | mapdat | crop | preprocessing | paletteFit
+                 | colour | dithering | cleanup
      labelKey    ключ локализации подписи
      tooltipKey  ключ локализации подсказки (необязательно)
      min/max/step границы для range/number
@@ -386,6 +386,74 @@ export const OPTION_SCHEMA = [
       !values.optionValue_preprocessingEnabled || values.preProcessingValue_backgroundColourSelect === BackgroundColourModes.OFF.uniqueId,
   },
 
+  /* --------------------------- Palette fit --------------------------- */
+  /* Runs in the render worker, which knows the tones of the palette. */
+  {
+    key: "optionValue_paletteFit_enabled",
+    handler: "onOptionChange_paletteFit_enabled",
+    type: "checkbox",
+    valueType: "event",
+    group: "paletteFit",
+    labelKey: "MAP-SETTINGS/PALETTE-FIT/ENABLE",
+    tooltipKey: "MAP-SETTINGS/PALETTE-FIT/ENABLE-TT",
+  },
+  {
+    key: "optionValue_paletteFit_strength",
+    handler: "onOptionChange_paletteFit_strength",
+    type: "range",
+    valueType: "value",
+    group: "paletteFit",
+    labelKey: "MAP-SETTINGS/PALETTE-FIT/STRENGTH",
+    tooltipKey: "MAP-SETTINGS/PALETTE-FIT/STRENGTH-TT",
+    min: 0,
+    max: 100,
+    step: 5,
+    validators: rangeValidator(0, 100),
+    disabled: (values) => !values.optionValue_paletteFit_enabled,
+  },
+  {
+    key: "optionValue_paletteFit_solid",
+    handler: "onOptionChange_paletteFit_solid",
+    type: "range",
+    valueType: "value",
+    group: "paletteFit",
+    labelKey: "MAP-SETTINGS/PALETTE-FIT/SOLID",
+    tooltipKey: "MAP-SETTINGS/PALETTE-FIT/SOLID-TT",
+    min: 0,
+    max: 100,
+    step: 5,
+    validators: rangeValidator(0, 100),
+    disabled: (values) => !values.optionValue_paletteFit_enabled,
+  },
+  {
+    key: "optionValue_paletteFit_smooth",
+    handler: "onOptionChange_paletteFit_smooth",
+    type: "range",
+    valueType: "value",
+    group: "paletteFit",
+    labelKey: "MAP-SETTINGS/PALETTE-FIT/SMOOTH",
+    tooltipKey: "MAP-SETTINGS/PALETTE-FIT/SMOOTH-TT",
+    min: 0,
+    max: 100,
+    step: 5,
+    validators: rangeValidator(0, 100),
+    disabled: (values) => !values.optionValue_paletteFit_enabled,
+  },
+  {
+    key: "optionValue_paletteFit_detail",
+    handler: "onOptionChange_paletteFit_detail",
+    type: "range",
+    valueType: "value",
+    group: "paletteFit",
+    labelKey: "MAP-SETTINGS/PALETTE-FIT/DETAIL",
+    tooltipKey: "MAP-SETTINGS/PALETTE-FIT/DETAIL-TT",
+    min: 0,
+    max: 100,
+    step: 5,
+    validators: rangeValidator(0, 100),
+    disabled: (values) => !values.optionValue_paletteFit_enabled,
+  },
+
   /* ------------------------------ Colour ----------------------------- */
   {
     key: "optionValue_betterColour",
@@ -458,6 +526,21 @@ export const OPTION_SCHEMA = [
       { value: "reflect", labelKey: "MAP-SETTINGS/DITHERING/PAIR-REFLECT" },
     ],
     showIf: (values) => isPatternDithering(values.optionValue_dithering) && !!values.optionValue_improvedPatternDithering,
+  },
+  {
+    /* Runs in the render worker: see "Background clean-up" in mapCanvas.js. */
+    key: "optionValue_dithering_background",
+    handler: "onOptionChange_dithering_background",
+    type: "range",
+    valueType: "value",
+    group: "dithering",
+    labelKey: "MAP-SETTINGS/DITHERING/BACKGROUND",
+    tooltipKey: "MAP-SETTINGS/DITHERING/BACKGROUND-TT",
+    min: 0,
+    max: 100,
+    step: 5,
+    validators: rangeValidator(0, 100),
+    disabled: (values) => values.optionValue_dithering === DitherMethods.None.uniqueId,
   },
   {
     /* Сколько тонов палитры разрешено использовать. Задаётся пресетом
@@ -686,6 +769,7 @@ export const OPTION_SCHEMA = [
   { key: "optionValue_pixelPerfect", handler: "onOptionChange_pixelPerfect", type: "checkbox", group: "studio", form: false },
   { key: "optionValue_autoDetectPixelScale", handler: "onOptionChange_autoDetectPixelScale", type: "checkbox", group: "studio", form: false },
   { key: "optionValue_showPixelGrid", handler: "onOptionChange_showPixelGrid", type: "checkbox", group: "studio", form: false },
+  { key: "optionValue_autoPerson", handler: "onOptionChange_autoPerson", type: "checkbox", group: "studio", form: false },
   { key: "optionValue_previewScale", handler: "onOptionChange_previewScale", type: "range", group: "preview", form: false },
   { key: "optionValue_style", handler: "applyStylePreset", type: "select", group: "studio", form: false },
   { key: "stylePreset", handler: "applyStylePreset", type: "select", group: "studio", form: false },
@@ -723,7 +807,7 @@ export const PERSISTED_OPTION_KEYS = OPTION_SCHEMA.filter((option) => option.per
 /* Табы правой колонки. */
 export const OPTION_TABS = [
   { id: "output", labelKey: "MAP-SETTINGS/TAB/OUTPUT", groups: ["output", "mapdat"] },
-  { id: "image", labelKey: "MAP-SETTINGS/TAB/IMAGE", groups: ["crop", "preprocessing"] },
+  { id: "image", labelKey: "MAP-SETTINGS/TAB/IMAGE", groups: ["crop", "preprocessing", "paletteFit"] },
   { id: "colour", labelKey: "MAP-SETTINGS/TAB/COLOUR", groups: ["colour"] },
   { id: "dithering", labelKey: "MAP-SETTINGS/TAB/DITHERING", groups: ["dithering", "ditherBalance"] },
   { id: "cleanup", labelKey: "MAP-SETTINGS/TAB/CLEANUP", groups: ["cleanup"] },
@@ -735,6 +819,7 @@ export const OPTION_GROUP_TITLES = {
   mapdat: "MAP-SETTINGS/GROUP/MAPDAT",
   crop: "MAP-SETTINGS/GROUP/CROP",
   preprocessing: "MAP-SETTINGS/PREPROCESSING/TITLE",
+  paletteFit: "MAP-SETTINGS/PALETTE-FIT/TITLE",
   colour: "MAP-SETTINGS/GROUP/COLOUR",
   dithering: "MAP-SETTINGS/DITHERING/TITLE",
   ditherBalance: "MAP-SETTINGS/DITHERING/BALANCE",
