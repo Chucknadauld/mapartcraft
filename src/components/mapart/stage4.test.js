@@ -69,7 +69,7 @@ function blobToBytes(blob) {
 /* ------------------------------------------- 1. ссылки и домены */
 
 test("1.1 адрес сайта — наш, а не оставшийся от upstream", () => {
-  expect(SITE_URL).toBe("https://axopupelbruh.github.io/mapartcraft");
+  expect(SITE_URL).toBe("https://chucknadauld.github.io/mapartcraft");
   expect(SITE_URL).not.toMatch(/mike2b2t|rebane2001/);
 });
 
@@ -80,9 +80,9 @@ test("1.2 локальный запуск ссылку не подменяет: 
 });
 
 test("1.3 на опубликованной копии ссылка ведёт на эту же копию", () => {
-  withBaseUri("https://axopupelbruh.github.io/mapartcraft/", () => {
-    expect(getSiteUrl()).toBe("https://axopupelbruh.github.io/mapartcraft");
-    expect(siteUrlWithQuery("preset=abc")).toBe("https://axopupelbruh.github.io/mapartcraft/?preset=abc");
+  withBaseUri("https://chucknadauld.github.io/mapartcraft/", () => {
+    expect(getSiteUrl()).toBe("https://chucknadauld.github.io/mapartcraft");
+    expect(siteUrlWithQuery("preset=abc")).toBe("https://chucknadauld.github.io/mapartcraft/?preset=abc");
   });
 });
 

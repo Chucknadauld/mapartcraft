@@ -4,7 +4,7 @@
 
 **MapartCraft Local Studio — это форк [mike2b2t/mapartcraft](https://github.com/mike2b2t/mapartcraft)**, основанный на оригинальном [MapartCraft от rebane2001](https://rebane2001.com/mapartcraft). Он сохраняет оригинальный процесс NBT / map.dat и добавляет локальную студию, новые палитры Minecraft, дополнительную обработку изображений, встроенный пиксельный редактор и файлы проекта. Это не отдельный формат мапарта и не проект, написанный с нуля.
 
-**Сайт:** <https://axopupelbruh.github.io/mapartcraft/>
+**Сайт:** <https://chucknadauld.github.io/mapartcraft/>
 
 ## Что добавляет этот форк
 
@@ -111,4 +111,4 @@ MapartCraft Local Studio — форк [mike2b2t/mapartcraft](https://github.com/
 - jkascpkmc (Discord) за улучшенный алгоритм Байера/паттерн-дизеринга
 - [OpenCode / DeepSeek V4.1 Flash](CONTRIBUTORS.ru.md) и [OpenCode / MiniMax M3.1 Flash](CONTRIBUTORS.ru.md) за реализацию, отладку, тестирование и публикацию
 - [Контрибьюторы апстрима](https://github.com/mike2b2t/mapartcraft/graphs/contributors)
-- [Контрибьюторы этого форка](https://github.com/AxopupelBruh/mapartcraft/graphs/contributors)
+- [Контрибьюторы этого форка](https://github.com/Chucknadauld/mapartcraft/graphs/contributors)

@@ -4,7 +4,7 @@
 
 **MapartCraft Local Studio is a community fork of [mike2b2t/mapartcraft](https://github.com/mike2b2t/mapartcraft)**, which is based on the original [MapartCraft by rebane2001](https://rebane2001.com/mapartcraft). It keeps the upstream NBT / map.dat workflow and adds a local-first studio, newer Minecraft palettes, extra image processing, a built-in pixel editor and project files. It is not a separate map-art format or a from-scratch replacement.
 
-**Live site:** <https://axopupelbruh.github.io/mapartcraft/>
+**Live site:** <https://chucknadauld.github.io/mapartcraft/>
 
 ## What this fork adds
 
@@ -111,4 +111,4 @@ MapartCraft Local Studio is a fork of [mike2b2t/mapartcraft](https://github.com/
 - jkascpkmc (Discord) for the improved Bayer/pattern dithering algorithm
 - [OpenCode / DeepSeek V4.1 Flash](CONTRIBUTORS.md) and [OpenCode / MiniMax M3.1 Flash](CONTRIBUTORS.md) for implementation, debugging, testing and deployment
 - [Upstream contributors](https://github.com/mike2b2t/mapartcraft/graphs/contributors)
-- [Contributors to this fork](https://github.com/AxopupelBruh/mapartcraft/graphs/contributors)
+- [Contributors to this fork](https://github.com/Chucknadauld/mapartcraft/graphs/contributors)

@@ -286,7 +286,7 @@ class Map_NBT {
           type: TagTypes.string,
           // Воркер собирается в строку и не может импортировать модули,
           // поэтому адрес здесь написан прямо (см. src/site.js).
-          value: "axopupelbruh.github.io/mapartcraft",
+          value: "chucknadauld.github.io/mapartcraft",
         },
         DataVersion: {
           type: TagTypes.int,

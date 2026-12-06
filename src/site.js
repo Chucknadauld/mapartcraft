@@ -4,7 +4,7 @@
    чужую страницу. */
 
 /* Канонический адрес — на нём живёт опубликованная версия. */
-export const SITE_URL = "https://axopupelbruh.github.io/mapartcraft";
+export const SITE_URL = "https://chucknadauld.github.io/mapartcraft";
 
 /* Локальные и служебные адреса: открытая с такого адреса ссылка никому
    не пригодится — получатель её не откроет. Для них берётся канонический
