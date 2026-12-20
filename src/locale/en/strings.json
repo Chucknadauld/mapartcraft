@@ -347,7 +347,14 @@
       "CIEDE2000-D65": "CIEDE2000 D65 (L*a*b* space)",
       "CIEDE2000-D50": "CIEDE2000 D50 (L*a*b* space)",
       "HCT": "HCT (Hue, Chroma, Tone)"
-    }
+    },
+    "MAP-ROTATION": "Map rotation",
+    "MAP-ROTATION-TT": "Click a map to turn it 90° clockwise. The arrow shows where that map’s top points. The preview and every export use the turned map.",
+    "MAP-ROTATION-CELL": "Map {column}, {row}: {degrees}°",
+    "DRAFT-MODE": "Draft mode (fast preview)",
+    "DRAFT-MODE-TT": "For quick looks and edits on huge maps: skips Lanczos resizing, dithering, palette fit, cleanup and Lab colour matching. Your settings are kept — turn it off for the full-quality render before exporting.",
+    "MAP-ROTATION-RESET": "Reset all",
+    "MAP-ROTATION-RESETS-EDITS": "Turning a map removes the manual pixel edits. Continue?"
   },
   "DOWNLOAD": {
     "ERROR-NONE-SELECTED": "Select blocks before downloading!",
@@ -580,5 +587,23 @@
     "RENDERING": "Making the map without {name}… {percent}%",
     "SHOWING": "Showing the map without: {name}",
     "FAILED": "Could not show the map without {name}."
+  },
+  "NBT-EDITOR": {
+    "OPEN": "Edit an .nbt",
+    "TITLE": "Edit NBT",
+    "UPLOAD": "Upload schematic",
+    "PAINT": "Paint",
+    "TURN-MAP": "Turn a map 90°",
+    "ROTATE-ALL": "Rotate all 90°",
+    "UNDO": "Undo",
+    "DOWNLOAD": "Download .nbt",
+    "EXPORTING": "Exporting…",
+    "MAPS": "maps",
+    "CLOSE": "Close",
+    "ERASE": "Transparent",
+    "HINT": "Alt-click or right-click picks a colour · Ctrl+Z undoes",
+    "EMPTY": "Upload or drop a map-art .nbt, .litematic, .schem or .schematic here.",
+    "SHUFFLE": "Shuffle",
+    "SHUFFLE-TT": "Swaps a few pixels with a neighbour in the middle of the map art. The edges stay as they are."
   }
 }

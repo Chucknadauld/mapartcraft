@@ -25,6 +25,7 @@ import { colourSetsPresentInImage, findDominantColours, suggestBlocksForColours 
 import { clearSession, loadSession, loadSettings, downloadBlob, saveSession, saveSettings } from "../../studioStorage";
 import coloursJSON from "./json/coloursJSON.json";
 import ViewOnline2D from "./viewOnline2D/viewOnline2D";
+import NbtEditor from "./nbtEditor";
 import ViewOnline3D from "./viewOnline3D/viewOnline3D";
 
 import BackgroundColourModes from "./json/backgroundColourModes.json";
@@ -130,6 +131,8 @@ class MapartController extends Component {
     optionValue_paletteStrategy: "all",
     optionValue_maxTones: 0,
     optionValue_dithering_rotation: 0,
+    optionValue_mapRotations: {},
+    optionValue_draftMode: false,
     stylePreset: "clean",
     uploadedImage: null,
     uploadedImage_baseFilename: null,
@@ -163,6 +166,7 @@ class MapartController extends Component {
     mapPreviewWorker_inProgress: false,
     viewOnline_NBT: null,
     viewOnline_3D: false,
+    nbtEditorOpen: false,
   };
 
   constructor(props) {
@@ -810,6 +814,10 @@ class MapartController extends Component {
     this.setState({ preProcessingValue_autoLevels: !this.state.preProcessingValue_autoLevels });
   };
 
+  onOptionChange_draftMode = () => {
+    this.setState({ optionValue_draftMode: !this.state.optionValue_draftMode });
+  };
+
   onOptionChange_paletteFit_enabled = () => {
     this.setState({ optionValue_paletteFit_enabled: !this.state.optionValue_paletteFit_enabled });
   };
@@ -1225,6 +1233,12 @@ class MapartController extends Component {
   confirmResetPixelEdits = () => {
     if (Object.keys(this.state.pixelEdits).length === 0) return true;
     return window.confirm(this.props.getLocaleString("MAP-SETTINGS/MAP-SIZE-RESETS-EDITS"));
+  };
+
+  onOptionChange_mapRotations = (rotations) => {
+    /* Pixel edits are tied to the finished grid; a turned map moves them. */
+    if (Object.keys(this.state.pixelEdits).length > 0 && !window.confirm(this.props.getLocaleString("MAP-SETTINGS/MAP-ROTATION-RESETS-EDITS"))) return;
+    this.setState({ optionValue_mapRotations: rotations, pixelEdits: {} });
   };
 
   /* Большая карта съедает много памяти и рисуется долго. Пользователь
@@ -2043,6 +2057,8 @@ class MapartController extends Component {
       optionValue_paletteStrategy,
       optionValue_maxTones,
       optionValue_dithering_rotation,
+      optionValue_mapRotations,
+      optionValue_draftMode,
       optionValue_cleanup_enabled,
       optionValue_cleanup_denoise,
       optionValue_cleanup_denoiseMethod,
@@ -2084,6 +2100,7 @@ class MapartController extends Component {
       mapPreviewWorker_inProgress,
       viewOnline_NBT,
       viewOnline_3D,
+      nbtEditorOpen,
     } = this.state;
     const peek = this.getPeek();
     return (
@@ -2195,6 +2212,8 @@ class MapartController extends Component {
             optionValue_paletteStrategy={optionValue_paletteStrategy}
             optionValue_maxTones={optionValue_maxTones}
             optionValue_dithering_rotation={optionValue_dithering_rotation}
+            optionValue_mapRotations={optionValue_mapRotations}
+            optionValue_draftMode={optionValue_draftMode}
             optionValue_cleanup_enabled={optionValue_cleanup_enabled}
             optionValue_cleanup_denoise={optionValue_cleanup_denoise}
             optionValue_cleanup_denoiseMethod={optionValue_cleanup_denoiseMethod}
@@ -2229,7 +2248,7 @@ class MapartController extends Component {
             onPixelScaleDetected={this.onPixelScaleDetected}
             pixelEdits={pixelEdits}
             onPixelEditsChange={this.handlePixelEditsChange}
-            editorHotkeysEnabled={viewOnline_NBT === null}
+            editorHotkeysEnabled={viewOnline_NBT === null && !nbtEditorOpen}
             uploadedImage={uploadedImage}
             onFileDialogEvent={this.onFileDialogEvent}
             onGetMapMaterials={this.handleSetMapMaterials}
@@ -2287,6 +2306,10 @@ class MapartController extends Component {
               downloadBlobFile={this.downloadBlobFile}
               onGetViewOnlineNBT={this.onGetViewOnlineNBT}
             />
+            <button type="button" className="greenButton" onClick={() => this.setState({ nbtEditorOpen: true })}>
+              <span className="greenButton_text_dummy">{getLocaleString("NBT-EDITOR/OPEN", "Edit an .nbt")}</span>
+              <span className="greenButton_text">{getLocaleString("NBT-EDITOR/OPEN", "Edit an .nbt")}</span>
+            </button>
         </div>
         </div>
         {viewOnline_NBT !== null &&
@@ -2313,6 +2336,18 @@ class MapartController extends Component {
               onChooseViewOnline3D={this.onChooseViewOnline3D}
             />
           ))}
+        {nbtEditorOpen && (
+          <NbtEditor
+            getLocaleString={getLocaleString}
+            coloursJSON={coloursJSON}
+            optionValue_version={optionValue_version}
+            optionValue_staircasing={optionValue_staircasing}
+            optionValue_whereSupportBlocks={optionValue_whereSupportBlocks}
+            optionValue_supportBlock={optionValue_supportBlock}
+            downloadBlobFile={this.downloadBlobFile}
+            onClose={() => this.setState({ nbtEditorOpen: false })}
+          />
+        )}
       </React.Fragment>
     );
   }

@@ -158,6 +158,27 @@ export const OPTION_SCHEMA = [
     custom: "mapSize",
   },
   {
+    /* { "column,row": quarter turns clockwise } — see mapRotation.js. */
+    key: "optionValue_mapRotations",
+    handler: "onOptionChange_mapRotations",
+    type: "custom",
+    valueType: "value",
+    group: "output",
+    labelKey: "MAP-SETTINGS/MAP-ROTATION",
+    tooltipKey: "MAP-SETTINGS/MAP-ROTATION-TT",
+    custom: "mapRotations",
+  },
+  {
+    /* Quick look at huge maps: the slow passes are skipped, see mapPreview.buildRenderBody. */
+    key: "optionValue_draftMode",
+    handler: "onOptionChange_draftMode",
+    type: "checkbox",
+    valueType: "event",
+    group: "output",
+    labelKey: "MAP-SETTINGS/DRAFT-MODE",
+    tooltipKey: "MAP-SETTINGS/DRAFT-MODE-TT",
+  },
+  {
     key: "optionValue_showGridOverlay",
     handler: "onOptionChange_showGridOverlay",
     type: "checkbox",

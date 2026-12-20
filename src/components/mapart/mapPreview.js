@@ -29,6 +29,7 @@ import {
 import PaletteAccuracy from "./paletteAccuracy";
 import { attachWheel, wheelValue } from "./wheelValue";
 import { DISPLAY_PROPS, SOURCE_PROPS } from "./renderProps";
+import { rotateMapTiles } from "./mapRotation";
 import { peekKey, peekNeedsSource } from "./peek";
 
 import "./mapPreview.css";
@@ -1448,11 +1449,13 @@ class MapPreview extends Component {
     } = props;
     const isMain = channel === "main";
 
-    const resizeMethod = ["pixel", "smooth", "lanczos"].includes(optionValue_resizeMethod)
+    const chosenResize = ["pixel", "smooth", "lanczos"].includes(optionValue_resizeMethod)
       ? optionValue_resizeMethod
       : optionValue_pixelPerfect
         ? "pixel"
         : "smooth";
+    // Draft mode: the browser's own resize instead of the Lanczos worker.
+    const resizeMethod = props.optionValue_draftMode && chosenResize === "lanczos" ? "smooth" : chosenResize;
     const detectedScale =
       resizeMethod === "pixel" && optionValue_autoDetectPixelScale ? detectPixelScale(uploadedImage) : 1;
     if (isMain) {
@@ -1552,9 +1555,28 @@ class MapPreview extends Component {
       optionValue_preprocessingEnabled,
       preProcessingValue_gamma,
       preProcessingValue_autoLevels,
+      optionValue_mapRotations,
+      optionValue_mapSize_x,
+      optionValue_mapSize_y,
     } = props;
     if (optionValue_preprocessingEnabled && (preProcessingValue_gamma !== 100 || preProcessingValue_autoLevels)) {
       this.applyPreprocessTone(ctx_source, preProcessingValue_gamma, preProcessingValue_autoLevels);
+    }
+    /* Turned maps are turned in the source itself, so the dithered map,
+       the compare view and every export follow without knowing about it. */
+    if (optionValue_mapRotations && Object.keys(optionValue_mapRotations).length > 0) {
+      const { width, height } = ctx_source.canvas;
+      if (width === 128 * optionValue_mapSize_x && height === 128 * optionValue_mapSize_y) {
+        let imageData = null;
+        try {
+          imageData = ctx_source.getImageData(0, 0, width, height);
+        } catch (error) {
+          imageData = null; // out of memory: the map is rendered unturned
+        }
+        if (imageData && rotateMapTiles(imageData.data, optionValue_mapSize_x, optionValue_mapSize_y, optionValue_mapRotations)) {
+          ctx_source.putImageData(imageData, 0, 0);
+        }
+      }
     }
     done();
   }
@@ -1684,6 +1706,13 @@ class MapPreview extends Component {
       optionValue_paletteFit_detail: optionValue_paletteFit_detail,
       optionValue_dithering_background: optionValue_dithering_background,
       pixelEdits: pixelEdits || {},
+      // Draft mode keeps the map's blocks and size valid but skips the slow passes.
+      ...(props.optionValue_draftMode && {
+        optionValue_betterColour: ColourMethods.Euclidian.uniqueId,
+        optionValue_dithering: DitherMethods.None.uniqueId,
+        optionValue_cleanup_enabled: false,
+        optionValue_paletteFit_enabled: false,
+      }),
     };
   }
 

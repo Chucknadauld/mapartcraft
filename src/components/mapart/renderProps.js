@@ -27,6 +27,8 @@ export const SOURCE_PROPS = [
   "optionValue_resizeMethod",
   "optionValue_pixelPerfect",
   "optionValue_autoDetectPixelScale",
+  "optionValue_mapRotations",
+  "optionValue_draftMode",
   "uploadedImage",
 ];
 
@@ -86,6 +88,8 @@ export const DISPLAY_PROPS = [
   "optionValue_paletteStrategy",
   "optionValue_maxTones",
   "optionValue_dithering_rotation",
+  "optionValue_mapRotations",
+  "optionValue_draftMode",
   "uploadedImage",
   "pixelEdits",
 ];

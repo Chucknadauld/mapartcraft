@@ -1,0 +1,116 @@
+.nbtEditor {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--overlay-panel);
+}
+
+.nbtEditor_bar,
+.nbtEditor_swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background-color: var(--accent);
+}
+
+.nbtEditor_swatches {
+  background-color: transparent;
+}
+
+.nbtEditor_button {
+  cursor: pointer;
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.nbtEditor_button[aria-pressed="true"] {
+  background-color: rgba(255, 255, 255, 0.25);
+}
+
+.nbtEditor_button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.nbtEditor_close {
+  margin-left: auto;
+}
+
+.nbtEditor_swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  cursor: pointer;
+  border: 2px solid rgba(0, 0, 0, 0.4);
+  border-radius: 3px;
+}
+
+.nbtEditor_swatch[aria-pressed="true"] {
+  outline: 3px solid var(--text-1);
+  outline-offset: 1px;
+}
+
+.nbtEditor_swatch_clear {
+  background: repeating-conic-gradient(var(--text-4) 0 25%, var(--text-1) 0 50%) 0 0 / 10px 10px;
+}
+
+.nbtEditor_hint {
+  margin-left: 8px;
+  opacity: 0.8;
+}
+
+.nbtEditor_stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+
+.nbtEditor_frame {
+  position: relative;
+  background: repeating-conic-gradient(var(--text-4) 0 25%, var(--text-1) 0 50%) 0 0 / 16px 16px;
+}
+
+.nbtEditor_frame canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  image-rendering: pixelated;
+}
+
+/* Map borders: one line on the top and left edge of every 128×128 map. */
+.nbtEditor_grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(to right, rgba(255, 0, 0, 0.7) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 0, 0, 0.7) 1px, transparent 1px);
+}
+
+.nbtEditor_error,
+.nbtEditor_empty {
+  margin: 10px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background-color: var(--surface-2);
+}
+
+.nbtEditor_error {
+  color: var(--danger);
+}
+
+.nbtEditor_shuffle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import AutoCompleteInputBlockToAdd from "./autoCompleteInputBlockToAdd/autoCompleteInputBlockToAdd";
 import BufferedNumberInput from "./bufferedNumberInput/bufferedNumberInput";
 import { optionControlId } from "./optionControl";
+import { mapQuarterTurns, withMapTurned } from "./mapRotation";
 
 import { BIG_MAP_MEGABYTES, canAllocateCanvas, estimateMapSize, estimateRenderSeconds, getMaxMapSize } from "./canvasLimits";
 
@@ -176,8 +177,50 @@ const SupportBlockField = ({ values, handlers, context, id, label }) => (
   />
 );
 
+/* One button per map, laid out like the picture: a click turns that map
+   90° clockwise; the arrow shows where the map's top now points. */
+const ROTATION_ARROWS = ["↑", "→", "↓", "←"];
+const MapRotationField = ({ values, handlers, getLocaleString }) => {
+  const sizeX = Math.max(1, parseInt(values.optionValue_mapSize_x, 10) || 1);
+  const sizeY = Math.max(1, parseInt(values.optionValue_mapSize_y, 10) || 1);
+  const rotations = values.optionValue_mapRotations || {};
+  const setRotations = handlers.optionValue_mapRotations;
+  const anyTurned = Object.keys(rotations).length > 0;
+  return (
+    <div className="mapRotationControl">
+      <div className="mapRotationGrid" style={{ gridTemplateColumns: `repeat(${sizeX}, 1.75em)` }}>
+        {Array.from({ length: sizeX * sizeY }, (_, index) => {
+          const column = index % sizeX;
+          const row = Math.floor(index / sizeX);
+          const turns = mapQuarterTurns(rotations, column, row);
+          return (
+            <button
+              key={index}
+              type="button"
+              className={turns ? "mapRotationCell mapRotationCell_turned" : "mapRotationCell"}
+              aria-label={(getLocaleString("MAP-SETTINGS/MAP-ROTATION-CELL") || "Map {column}, {row}: {degrees}°")
+                .replace("{column}", column + 1)
+                .replace("{row}", row + 1)
+                .replace("{degrees}", turns * 90)}
+              onClick={() => setRotations(withMapTurned(rotations, column, row))}
+            >
+              {ROTATION_ARROWS[turns]}
+            </button>
+          );
+        })}
+      </div>
+      {anyTurned ? (
+        <button type="button" className="mapRotationReset" onClick={() => setRotations({})}>
+          {getLocaleString("MAP-SETTINGS/MAP-ROTATION-RESET") || "Reset"}
+        </button>
+      ) : null}
+    </div>
+  );
+};
+
 export const CUSTOM_FIELDS = {
   mapSize: MapSizeField,
+  mapRotations: MapRotationField,
   supportBlock: SupportBlockField,
 };
 
